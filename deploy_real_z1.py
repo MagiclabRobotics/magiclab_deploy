@@ -723,7 +723,7 @@ def main():
             
         
         # Main control loop
-        logging.info("Starting active control loop")
+        logging.info("Starting active control loop, press Button Y to exit")
         while running and controller.state == ControllerState.ACTIVE_CONTROL:
             # Run active control
             controller.run_active_control()

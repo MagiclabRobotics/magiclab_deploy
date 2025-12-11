@@ -9,7 +9,6 @@ class Config:
 
         self.policy_path = config["policy_path"]
         # self.odom_path = config["odom_path"]
-        self.xml_path = config["xml_path"]
 
         self.simulation_duration = config["simulation_duration"]
         self.simulation_dt = config["simulation_dt"]

@@ -1,6 +1,5 @@
 #
-policy_path: "policy/z1_12dof/policy_gait1_v13_8_6200.pt"
-xml_path: "xml/z1_12dof_gait_1.xml"
+policy_path: "policy/z1_12dof/policy_gait1_v13_8_8600.pt"
 
 # Total simulation time
 simulation_duration: 1.0
