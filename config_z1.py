@@ -8,7 +8,7 @@ class Config:
             config = yaml.load(f, Loader=yaml.FullLoader)
 
         self.policy_path = config["policy_path"]
-        # self.odom_path = config["odom_path"]
+        self.odom_path = config["odom_path"]
 
         self.simulation_duration = config["simulation_duration"]
         self.simulation_dt = config["simulation_dt"]
@@ -47,15 +47,23 @@ class Config:
         self.cmd_scale = np.array(config["cmd_scale"], dtype=np.float32)
 
         self.num_actions = config["num_actions"]
-        # self.num_odom_output = config["num_odom_output"]
+        self.num_odom_output = config["num_odom_output"]
         self.num_obs = config["num_obs"]
-        # self.num_odom_obs = config["num_odom_obs"]
+        self.num_odom_obs = config["num_odom_obs"]
 
         self.cmd_init = np.array(config["cmd_init"], dtype=np.float32)
         # Set gait cycle time (default 0.8s, can be added to config if needed)
-        # self.cycle_time = config["cycle_time"]
+        self.cycle_time = config.get("cycle_time", 0.7)
         self.his_obs = config["his_obs"]
-        # self.his_odom_obs = config["his_odom_obs"]
+        self.his_odom_obs = config["his_odom_obs"]
         self.controller_scale = config["controller_scale"]
-        
+        self.observation_use_gait_phase = config.get("observation_use_gait_phase", True)
+
+        # low-level cmd regulate (xy/yaw priority + vel/acc limit)
+        self.xy_yaw_vel_max = np.array(config.get("xy_yaw_vel_max"), dtype=np.float32)
+        self.xy_yaw_vel_min = np.array(config.get("xy_yaw_vel_min"), dtype=np.float32)
+        self.xy_yaw_acc_max = np.array(config.get("xy_yaw_acc_max"), dtype=np.float32)
+        self.xy_yaw_acc_min = np.array(config.get("xy_yaw_acc_min"), dtype=np.float32)
+        self.xy_yaw_weight = np.array(config.get("xy_yaw_weight"), dtype=np.float32)
+        self.xy_yaw_priority = np.array(config.get("xy_yaw_priority"), dtype=np.int32)
 

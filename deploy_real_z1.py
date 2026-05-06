@@ -14,6 +14,10 @@ import threading
 
 from config_z1 import Config
 
+import onnxruntime as ort
+import csv
+import os
+
 np.set_printoptions(precision=2, suppress=True, floatmode='fixed')
 
 
@@ -48,6 +52,7 @@ def signal_handler(signum, frame):
         robot.disconnect()
         logging.info("Robot disconnected")
         robot.shutdown()
+        
         logging.info("Robot shutdown")
     sys.exit(0)
 
@@ -71,6 +76,13 @@ def update_hist(hist_buf, cur, dim):
     res = torch.cat([hist_buf[:, dim:], cur], dim=-1)
     return res
 
+
+def wrap_range(target, min_v, max_v):
+    """Clamp target into [min_v, max_v]."""
+    if min_v > max_v:
+        raise ValueError(f"Invalid range: min({min_v}) > max({max_v})")
+    return min(max(target, min_v), max_v)
+
 class MagicBotController:
     def __init__(self, config):
         self.config = config
@@ -78,51 +90,82 @@ class MagicBotController:
         self.controller = None
         self.state = ControllerState.ZERO_TORQUE
         
-        # Initialize policy network
-        self.policy = torch.jit.load(config.policy_path)
-        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self.policy.to(self.device)
-        self.policy.eval()
+        # Initialize ONNX policy network
+        if not os.path.exists(config.policy_path):
+            raise FileNotFoundError(f"Policy file not found: {config.policy_path}")
         
+        self.policy_session = ort.InferenceSession(config.policy_path, providers=['CPUExecutionProvider'])
+        logging.info("Policy ONNX model loaded successfully")
+        self.policy_inference = lambda inputs: self.policy_session.run(
+            None, {self.policy_session.get_inputs()[0].name: inputs[0]}
+        )
+        
+        # Initialize ONNX odom network
+        if not os.path.exists(config.odom_path):
+            raise FileNotFoundError(f"Odom file not found: {config.odom_path}")
+        
+        self.odom_session = ort.InferenceSession(config.odom_path, providers=['CPUExecutionProvider'])
+        logging.info("Odom ONNX model loaded successfully")
+        self.odom_inference = lambda inputs: self.odom_session.run(
+            None, {self.odom_session.get_inputs()[0].name: inputs[0]}
+        )
+        
+       
         # Initialize state variables
         self.num_actions = self.config.num_actions
         self.num_obs = self.config.num_obs
+        self.num_odom_obs = self.config.num_odom_obs
+        self.num_odom_output = self.config.num_odom_output
         self.his_obs = self.config.his_obs
+        self.his_odom_obs = self.config.his_odom_obs
+        self.observation_use_gait_phase = self.config.observation_use_gait_phase
         
+        # Calculate policy observation
+        self.policy_obs_dim = self.num_obs + (2 if self.observation_use_gait_phase else 0)
+
         self.action = np.zeros(self.num_actions, dtype=np.float32)
         self.target_dof_pos = self.config.default_leg_angles.copy()
+
+        # History buffers (flattened), numpy format, for ONNX inference
+        self.history_obs = np.zeros(
+            (1, self.policy_obs_dim * self.his_obs), dtype=np.float32
+        )
+        self.history_odom = np.zeros(
+            (1, self.num_odom_obs * self.his_odom_obs), dtype=np.float32
+        )
+
         self.obs = np.zeros(self.num_obs, dtype=np.float32)
         self.cmd = np.array(self.config.cmd_init, dtype=np.float32)
+        self.cmd_raw = np.array(self.config.cmd_init, dtype=np.float32)
+        self.cmd_adjusted_prev = np.array(self.config.cmd_init, dtype=np.float32)
+        self.actual_base_vel = np.zeros(3, dtype=np.float32)
+        self.odom_vel_raw = np.zeros(3, dtype=np.float32)
+        self.imu_yaw_rate = 0.0
+        self.true_base_vel = None
         self.cmd_btn = (False, False, False, False)
         self.e_stop_active = False
         self.control_dt =self.config.control_dt
-        self.cycle_time = 0.6
+        self.cycle_time = self.config.cycle_time
         
-        self.history_obs = torch.zeros(1, self.num_obs * self.his_obs, 
-                                     dtype=torch.float32, device=self.device)
-        self.history = {
-            "ang_vel": torch.zeros((1, 3 * self.his_obs), device=self.device),
-            "gravity": torch.zeros((1, 3 * self.his_obs), device=self.device),
-            "cmd": torch.zeros((1, 3 * self.his_obs), device=self.device),
-            "qj": torch.zeros((1, self.num_actions * self.his_obs), device=self.device),
-            "dqj": torch.zeros((1, self.num_actions * self.his_obs), device=self.device),
-            "actions": torch.zeros((1, self.num_actions * self.his_obs), device=self.device),
-            "gait": torch.zeros((1, 2 * self.his_obs), device=self.device),
-        }
-        self.cur_ang_vel = torch.zeros(3, dtype=torch.float32, device=self.device)
-        self.cur_gravity = torch.zeros(3, dtype=torch.float32, device=self.device)
-        self.cur_cmd = torch.zeros(3, dtype=torch.float32, device=self.device)
-        self.cur_qj = torch.zeros(self.num_actions, dtype=torch.float32, device=self.device)
-        self.cur_dqj = torch.zeros(self.num_actions, dtype=torch.float32, device=self.device)
-        self.cur_action = torch.zeros(self.num_actions, dtype=torch.float32, device=self.device)
-
         self.counter = 0
         self.common_iter = 0
+        self.start_walking = True
+        self.last_gait_cos = 1.0
+        self.first_frame = True
+        # 步态周期计数（用于只打印前若干个周期的脚踝力矩）
+        self.last_cycle_index = 0
+
+        # cmd regulation state
+        self.cmd_des_final_old = np.array(self.config.cmd_init, dtype=np.float32)
 
         self.gamepad = gamepad_reader_btp.Gamepad(vel_scale_x=config.controller_scale[0], vel_scale_y=config.controller_scale[1], vel_scale_rot=config.controller_scale[2])
         self.joystick_command = self.gamepad.get_command
         self.running = True
         self.interp_initialized = False
+        
+        # Joystick thread variables
+        self.joystick_thread = None
+        self.joystick_running = True
         
         # Joint state cache
         self.leg_joint_state = None
@@ -132,8 +175,171 @@ class MagicBotController:
         self.body_imu_data = None
         self.wireless_remote_data = None
         
+        # Arm trajectory from CSV
+        self.arm_trajectory = None
+        self.trajectory_index = 0
+        self.trajectory_time = 0.0
+        self.trajectory_dt = None
+        self.trajectory_speed = 6.0  # 默认播放速度倍数
+        
+        # Load arm trajectory from CSV
+        csv_path = "/home/sean/ws_small/magiclab_deploy/csv/31.csv"
+        if os.path.exists(csv_path):
+            self.arm_trajectory = []
+            with open(csv_path, 'r') as f:
+                reader = csv.reader(f)
+                for row in reader:
+                    if len(row) >= 14:
+                        # 读取前14列作为arm轨迹
+                        arm_traj = [float(row[i]) for i in range(14)]
+                        self.arm_trajectory.append(arm_traj)
+            logging.info(f"已加载手臂轨迹：{len(self.arm_trajectory)} 个数据点，文件路径：{csv_path}")
+            if len(self.arm_trajectory) > 0:
+                logging.info(f"轨迹示例（第一帧）：{self.arm_trajectory[0]}")
+                logging.info(f"轨迹示例（最后一帧）：{self.arm_trajectory[-1]}")
+                # 假设CSV数据采样频率为50Hz（每0.02秒一帧）
+                self.trajectory_dt = 0.02 / self.trajectory_speed
+                logging.info(f"轨迹播放参数：采样间隔={self.trajectory_dt:.4f}秒，速度倍数={self.trajectory_speed}")
+        else:
+            logging.warning(f"CSV文件不存在：{csv_path}")
+        
         # Initialize robot connection
         self.initialize_robot()
+
+    def _compute_gait_phase(self, phase, cmd, start_walking, last_gait_cos):
+        """gait phase logic (from z1_12dof_prop_mujoco.py)"""
+        gait = np.sin(2 * np.pi * phase)
+        gait_sin = np.sin(2 * np.pi * phase)
+        gait_cos = np.cos(2 * np.pi * phase)
+        no_cmd = (
+            abs(cmd[0]) < 0.02
+            and abs(cmd[1]) < 0.02
+            and abs(cmd[2]) < 0.02
+        )
+
+        if no_cmd:
+            if (-0.05 <= gait <= 0.05) and last_gait_cos >= 0.95 and start_walking:
+                start_walking = False
+
+            if not start_walking:
+                gait_sin = 1.0
+                gait_cos = 1.0
+            else:
+                gait_sin = np.sin(2 * np.pi * phase)
+                gait_cos = np.cos(2 * np.pi * phase)
+        else:
+            start_walking = True
+            gait_sin = np.sin(2 * np.pi * phase)
+            gait_cos = np.cos(2 * np.pi * phase)
+
+        last_gait_cos = gait_cos
+        return gait_sin, gait_cos, start_walking, last_gait_cos
+
+    def apply_vel_acc_limit(self, curr_vel, curr_vel_old, vel_lim_min, vel_lim_max, acc_lim_min, acc_lim_max, dt):
+        """Equivalent to applyVelAccLimit in C++ code."""
+        min_vel_acc_limited = curr_vel_old + acc_lim_min * dt
+        max_vel_acc_limited = curr_vel_old + acc_lim_max * dt
+
+        result_vel = np.zeros(3, dtype=np.float32)
+        for i in range(3):
+            result_vel[i] = wrap_range(curr_vel[i], min_vel_acc_limited[i], max_vel_acc_limited[i])
+            result_vel[i] = wrap_range(result_vel[i], vel_lim_min[i], vel_lim_max[i])
+        return result_vel
+
+    def get_xy_yaw_scale_for_ctrl(self, xy_yaw_cur, xy_yaw_vel_max, xy_yaw_vel_min, xy_yaw_scale, priority, weight):
+        """Equivalent to get_xy_yaw_scale_forCtrl in C++ code."""
+        priority_vector = [int(priority[i]) for i in range(3)]
+
+        for p in range(3):
+            order_p = priority_vector.index(p)
+            for j in range(p + 1, 3):
+                order_j = priority_vector.index(j)
+                if xy_yaw_cur[order_p] >= 0.0:
+                    ratio = abs(xy_yaw_cur[order_p] / max(xy_yaw_vel_max[order_p], 1e-6))
+                else:
+                    ratio = abs(xy_yaw_cur[order_p] / min(xy_yaw_vel_min[order_p], -1e-6))
+                xy_yaw_scale[order_j] *= ratio * (-weight[order_p]) + 1.0
+
+        for i in range(3):
+            xy_yaw_scale[i] = max(xy_yaw_scale[i], 0.0)
+
+    def adjust_command_priority(self, cmd_des):
+        """Equivalent to adjustCommandPriority in C++ code."""
+        xy_yaw_cur = cmd_des.astype(np.float32).copy()
+        xy_yaw_vel_max = self.config.xy_yaw_vel_max
+        xy_yaw_vel_min = self.config.xy_yaw_vel_min
+        xy_yaw_scale = np.ones(3, dtype=np.float32)
+        xy_yaw_priority = self.config.xy_yaw_priority
+        xy_yaw_weight = self.config.xy_yaw_weight
+
+        self.get_xy_yaw_scale_for_ctrl(
+            xy_yaw_cur,
+            xy_yaw_vel_max,
+            xy_yaw_vel_min,
+            xy_yaw_scale,
+            xy_yaw_priority,
+            xy_yaw_weight,
+        )
+
+        cmd_des_regulate = cmd_des * xy_yaw_scale
+        cmd_des_final = self.apply_vel_acc_limit(
+            cmd_des_regulate,
+            self.cmd_des_final_old,
+            self.config.xy_yaw_vel_min,
+            self.config.xy_yaw_vel_max,
+            self.config.xy_yaw_acc_min,
+            self.config.xy_yaw_acc_max,
+            self.control_dt,
+        )
+        self.cmd_des_final_old = cmd_des_final.copy()
+        return cmd_des_final
+
+    def _fmt_vel_xyz_yaw(self, v):
+        return f"x={v[0]:+.3f}, y={v[1]:+.3f}, yaw={v[2]:+.3f}"
+
+    def _fmt_true_base_vel(self):
+        if self.true_base_vel is None:
+            return "N/A"
+        return self._fmt_vel_xyz_yaw(self.true_base_vel)
+
+    def _try_get_true_base_vel(self):
+        """Try to fetch true base velocity from SDK objects if available."""
+        candidates = []
+        if self.body_imu_data is not None:
+            candidates.append(self.body_imu_data)
+        if self.controller is not None:
+            candidates.append(self.controller)
+        if self.robot is not None:
+            candidates.append(self.robot)
+
+        attr_groups = [
+            ("linear_velocity", "angular_velocity"),
+            ("velocity", "angular_velocity"),
+            ("base_linear_velocity", "base_angular_velocity"),
+            ("body_linear_velocity", "body_angular_velocity"),
+        ]
+
+        for obj in candidates:
+            for lin_attr, ang_attr in attr_groups:
+                if hasattr(obj, lin_attr):
+                    lin = getattr(obj, lin_attr)
+                    if lin is None:
+                        continue
+                    try:
+                        lin_arr = np.array(lin, dtype=np.float32).flatten()
+                        if lin_arr.size >= 2:
+                            yaw = self.imu_yaw_rate
+                            if hasattr(obj, ang_attr):
+                                ang = getattr(obj, ang_attr)
+                                if ang is not None:
+                                    ang_arr = np.array(ang, dtype=np.float32).flatten()
+                                    if ang_arr.size >= 3:
+                                        yaw = float(ang_arr[2])
+                            return np.array([lin_arr[0], lin_arr[1], yaw], dtype=np.float32)
+                    except Exception:
+                        continue
+
+        return None
 
     def initialize_robot(self):
         """Initialize robot connection"""
@@ -231,11 +437,19 @@ class MagicBotController:
         if self.leg_joint_state is None:
             return np.zeros(self.num_actions, dtype=np.float32)
         
+        try:
+            if not hasattr(self.leg_joint_state, 'joints') or self.leg_joint_state.joints is None:
+                return np.zeros(self.num_actions, dtype=np.float32)
+        except AttributeError:
+            return np.zeros(self.num_actions, dtype=np.float32)
+        
         qj = np.zeros(self.num_actions, dtype=np.float32)
-        for i in range(min(self.num_actions, magicbot.LEG_JOINT_NUM)):
-            if i < len(self.leg_joint_state.joints):
-                qj[i] = self.leg_joint_state.joints[i].posL
-        # print(f"qj: {qj}")
+        try:
+            for i in range(min(self.num_actions, magicbot.LEG_JOINT_NUM)):
+                if i < len(self.leg_joint_state.joints):
+                    qj[i] = self.leg_joint_state.joints[i].posL
+        except (AttributeError, TypeError, IndexError):
+            return np.zeros(self.num_actions, dtype=np.float32)
         
         return qj
 
@@ -244,24 +458,69 @@ class MagicBotController:
         if self.leg_joint_state is None:
             return np.zeros(self.num_actions, dtype=np.float32)
         
+        try:
+            if not hasattr(self.leg_joint_state, 'joints') or self.leg_joint_state.joints is None:
+                return np.zeros(self.num_actions, dtype=np.float32)
+        except AttributeError:
+            return np.zeros(self.num_actions, dtype=np.float32)
+        
         dqj = np.zeros(self.num_actions, dtype=np.float32)
-        for i in range(min(self.num_actions, magicbot.LEG_JOINT_NUM)):
-            if i < len(self.leg_joint_state.joints):
-                dqj[i] = self.leg_joint_state.joints[i].vel
+        try:
+            for i in range(min(self.num_actions, magicbot.LEG_JOINT_NUM)):
+                if i < len(self.leg_joint_state.joints):
+                    dqj[i] = self.leg_joint_state.joints[i].vel
+        except (AttributeError, TypeError, IndexError):
+            return np.zeros(self.num_actions, dtype=np.float32)
         
         return dqj
+
+    def get_leg_joint_torques(self):
+        """Get position information from joint state"""
+        if self.leg_joint_state is None:
+            return np.zeros(self.num_actions, dtype=np.float32)
+
+        try:
+            if not hasattr(self.leg_joint_state, 'joints') or self.leg_joint_state.joints is None:
+                return np.zeros(self.num_actions, dtype=np.float32)
+        except AttributeError:
+            return np.zeros(self.num_actions, dtype=np.float32)
+        
+        toq = np.zeros(self.num_actions, dtype=np.float32)
+        try:
+            for i in range(min(self.num_actions, magicbot.LEG_JOINT_NUM)):
+                if i < len(self.leg_joint_state.joints):
+                    toq[i] = self.leg_joint_state.joints[i].toq
+        except (AttributeError, TypeError, IndexError):
+            logging.error("Error getting leg joint torques")
+            return np.zeros(self.num_actions, dtype=np.float32)
+        return toq
+
+    def get_arm_positions(self):
+        """Get arm joint positions"""
+        if self.arm_joint_state is None:
+            return np.zeros(magicbot.ARM_JOINT_NUM, dtype=np.float32)
+        
+        try:
+            if not hasattr(self.arm_joint_state, 'joints') or self.arm_joint_state.joints is None:
+                return np.zeros(magicbot.ARM_JOINT_NUM, dtype=np.float32)
+        except AttributeError:
+            return np.zeros(magicbot.ARM_JOINT_NUM, dtype=np.float32)
+        
+        arm_pos = np.zeros(magicbot.ARM_JOINT_NUM, dtype=np.float32)
+        try:
+            for i in range(magicbot.ARM_JOINT_NUM):
+                if i < len(self.arm_joint_state.joints):
+                    arm_pos[i] = self.arm_joint_state.joints[i].posL
+        except (AttributeError, TypeError, IndexError):
+            return np.zeros(magicbot.ARM_JOINT_NUM, dtype=np.float32)
+        
+        return arm_pos
 
     def get_imu_data(self):
         """Get orientation and angular velocity from IMU data"""
         ori_ori = list(self.body_imu_data.orientation)
         orientation = np.array(ori_ori, dtype=np.float32)
           
-        # orientation = np.zeros(4, dtype=np.float32)
-        # orientation[0] = ori_ori[3]
-        # orientation[1] = ori_ori[0]
-        # orientation[2] = ori_ori[1]
-        # orientation[3] = ori_ori[2]
-
         # orientation = np.array(self.body_imu_data.orientation, dtype=float)
         angular_velocity = np.array(self.body_imu_data.angular_velocity, dtype=float)
 
@@ -284,10 +543,11 @@ class MagicBotController:
                     self.running = False
                     break
                 
-                # Update command
-                self.cmd[0] = lin_speed[0]
-                self.cmd[1] = lin_speed[1]
-                self.cmd[2] = ang_speed
+                # Update command (with priority/vel/acc regulation)
+                cmd_des = np.array([lin_speed[0], lin_speed[1], ang_speed], dtype=np.float32)
+                self.cmd_raw = cmd_des.copy()
+                self.cmd_adjusted_prev = self.cmd.copy()
+                self.cmd = self.adjust_command_priority(cmd_des)
                 self.cmd_btn = btn
 
                 # logging.info(f"JS cmd vx: {self.cmd[0]:.3f} vy: {self.cmd[1]:.3f} wz: {self.cmd[2]:.3f} cmd_btn{self.cmd_btn}")
@@ -298,6 +558,7 @@ class MagicBotController:
             except Exception as e:
                 logging.error("Error in joystick loop: %s", e)
                 time.sleep(0.1)
+                
     def send_zero_torque_commands(self):
         """Send zero torque commands"""
         if self.controller is None:
@@ -388,6 +649,38 @@ class MagicBotController:
                 j.vel = 0.0
                 j.toq = 0.0
                 leg_cmd.joints.append(j)
+
+            # ---- ankle torque log (after leg command filled) ----
+            try:
+                # 当前腿部关节位置/速度
+                qj  = self.get_joint_positions()
+                dqj = self.get_joint_velocities()
+                toq = self.get_leg_joint_torques()
+
+                # 假定脚踝关节索引为 [4, 5, 10, 11]：左脚踝Pitch/Roll + 右脚踝Pitch/Roll
+                ankle_indices = [4, 5]
+                ankle_torques_cmd = []
+                tau_actual = []
+
+                for idx in ankle_indices:
+                    tau = (
+                        (leg_pos[idx] - qj[idx]) * leg_params[0][idx]
+                        - dqj[idx] * leg_params[1][idx]
+                    )
+                    ankle_torques_cmd.append(float(tau))
+
+                    tau_actual.append(float(toq[idx]))
+
+                if ankle_torques_cmd and self.counter < 2000 and self.counter != 0:
+                    ankle_torques_cmd_str = "[" + ", ".join(f"{v:.2f}" for v in ankle_torques_cmd) + "]"
+                    tau_actual_str = "[" + ", ".join(f"{v:.2f}" for v in tau_actual) + "]"
+                    logging.info(
+                        f"Ankle command torques (indices {ankle_indices}) = {ankle_torques_cmd_str}\n"
+                        f"data_toq: {tau_actual_str}"
+                        # f"counter:{self.counter}"
+                    )
+            except Exception as e:
+                logging.error(f"Error computing ankle command torques: {e}")
 
             # ---- arm ----
             arm_cmd = magicbot.JointCommand()
@@ -588,6 +881,8 @@ class MagicBotController:
 
     def run_active_control(self):
         """Run active control"""
+        # 脚踝力矩计算和输出：每个仿真步（500Hz，0.002秒）
+        # Policy推理周期：每10个仿真步（50Hz，0.02秒）
 
         # Check emergency stop
         if self.e_stop_active:
@@ -598,67 +893,114 @@ class MagicBotController:
         self.counter += 1
         self.common_iter += 1
 
-        # Control frequency decimation
+        # 每个仿真步都获取一次关节位置和速度（500Hz）
+        qj = self.get_joint_positions()
+        dqj = self.get_joint_velocities()
+
+        # Policy推理周期：每 self.config.control_decimation 个仿真步（50Hz，0.02秒）
         if self.counter % self.config.control_decimation == 0:
-            # Get sensor data
-            qj = self.get_joint_positions()
-            dqj = self.get_joint_velocities()
             quat, omega = self.get_imu_data()
             
-            gravity_orientation = get_gravity_orientation(quat)
+            # Convert quaternion to gravitu orientation
+            quat_wxyz = np.array([quat[0], quat[1], quat[2], quat[3]], dtype=np.float32)
+            rpy = R.from_quat([quat_wxyz[1], quat_wxyz[2], quat_wxyz[3], quat_wxyz[0]]).as_euler('xyz', degrees=False)
+            roll, pitch = float(rpy[0]), float(rpy[1])
 
-            phase = (self.counter * self.control_dt) / self.cycle_time
-            sin_phase = np.sin(2 * np.pi * phase)
-            stance_mask = np.zeros(2, dtype=np.float32)
-            stance_mask[0] = sin_phase >= 0
-            # right foot stance
-            stance_mask[1] = sin_phase < 0
-            cmd_l2 = np.linalg.norm(self.cmd)
-            if (cmd_l2 < 0.01):
-                stance_mask[0] = 1
-                stance_mask[1] = 1
-    
+            # ----- Odom observation -----
+            odom_frame = np.zeros(self.num_odom_obs, dtype=np.float32)
+            odom_frame[0] = roll
+            odom_frame[1] = pitch
+            odom_frame[2:14] = (qj - self.config.default_leg_angles) * self.config.dof_pos_scale
+            odom_frame[14:26] = dqj * self.config.dof_vel_scale
+            odom_frame[26:29] = omega * self.config.ang_vel_scale
 
-            # --- Current frame obs extraction ---
-            self.cur_ang_vel = torch.from_numpy(omega * self.config.ang_vel_scale).float().unsqueeze(0)
-            self.cur_gravity = torch.from_numpy(gravity_orientation * self.config.rpy_scale).float().unsqueeze(0)
-            self.cur_cmd = torch.from_numpy(self.cmd * self.config.cmd_scale).float().unsqueeze(0)
-            self.cur_qj = torch.from_numpy((qj - self.config.default_leg_angles) * self.config.dof_pos_scale).float().unsqueeze(0)
-            self.cur_dqj = torch.from_numpy(dqj * self.config.dof_vel_scale).float().unsqueeze(0)
-            self.cur_action = torch.from_numpy(self.action).float().unsqueeze(0)
-            self.cur_gait = torch.from_numpy(stance_mask).float().unsqueeze(0)
+            # 历史 odom 缓存滚动：移除最旧的一帧，追加当前帧
+            self.history_odom[:, :-self.num_odom_obs] = self.history_odom[:, self.num_odom_obs:]
+            self.history_odom[:, -self.num_odom_obs:] = odom_frame[None, :]
 
-            self.history["ang_vel"] = update_hist(self.history["ang_vel"], self.cur_ang_vel, 3)
-            self.history["gravity"] = update_hist(self.history["gravity"], self.cur_gravity, 3)
-            self.history["cmd"] = update_hist(self.history["cmd"], self.cur_cmd, 3)
-            self.history["qj"] = update_hist(self.history["qj"], self.cur_qj, self.num_actions)
-            self.history["dqj"] = update_hist(self.history["dqj"], self.cur_dqj, self.num_actions)
-            self.history["actions"] = update_hist(self.history["actions"], self.cur_action, self.num_actions)
-            self.history["gait"] = update_hist(self.history["gait"], self.cur_gait, 2)
+            # Odom inference
+            odom_outputs = self.odom_inference([self.history_odom.astype(np.float32)])
+            odom_vel = np.array(odom_outputs[0], dtype=np.float32).squeeze()
+            self.odom_vel_raw = np.array(odom_vel[:3], dtype=np.float32)
+            self.imu_yaw_rate = float(omega[2])
+            self.actual_base_vel = np.array([self.odom_vel_raw[0], self.odom_vel_raw[1], self.imu_yaw_rate], dtype=np.float32)
+            self.true_base_vel = self._try_get_true_base_vel()
 
-            self.history_obs = torch.cat([
-                self.history["ang_vel"],
-                self.history["gravity"],
-                self.history["cmd"],
-                self.history["qj"],
-                self.history["dqj"],
-                self.history["actions"],
-                self.history["gait"]
-            ], dim=-1)
+            # ----- Policy observation -----
+            policy_frame = np.zeros(self.policy_obs_dim, dtype=np.float32)
+            cur_idx = 0
+            policy_frame[cur_idx : cur_idx + 3] = odom_vel * self.config.lin_vel_scale
+            cur_idx += 3
+
+            policy_frame[cur_idx : cur_idx + 3] = omega * self.config.ang_vel_scale
+            cur_idx += 3
+
+            policy_frame[cur_idx] = roll
+            policy_frame[cur_idx + 1] = pitch
+            cur_idx += 2
+
+            policy_frame[cur_idx : cur_idx + 3] = self.cmd * self.config.cmd_scale
+            cur_idx += 3
+
+            policy_frame[cur_idx : cur_idx + 12] = (qj - self.config.default_leg_angles) * self.config.dof_pos_scale
+            cur_idx += 12
+
+            policy_frame[cur_idx : cur_idx + 12] = dqj * self.config.dof_vel_scale
+            cur_idx += 12
+
+            policy_frame[cur_idx : cur_idx + 12] = self.action * self.config.action_scale
+            cur_idx += 12
+
+            if self.observation_use_gait_phase:
+                # phase = (self.common_iter * self.control_dt * self.config.control_decimation) / max(self.cycle_time, 1e-6)
+                phase = (self.common_iter * self.control_dt) / max(self.cycle_time, 1e-6)
+                gait_sin, gait_cos, self.start_walking, self.last_gait_cos = self._compute_gait_phase(phase, self.cmd, self.start_walking, self.last_gait_cos)
+
+                policy_frame[cur_idx] = gait_sin
+                policy_frame[cur_idx + 1] = gait_cos
+
+            # 历史 policy 观测缓存滚动
+            self.history_obs[:, :-self.policy_obs_dim] = self.history_obs[:, self.policy_obs_dim:]
+            self.history_obs[:, -self.policy_obs_dim:] = policy_frame[None, :]
+
+            # 获取arm和leg位置（在policy inference之前）
+            arm_pos = self.get_arm_positions()
+            leg_pos = qj
+            current_policy_input = self.history_obs[:, -self.policy_obs_dim:].flatten()
 
             # Policy inference      
-            with torch.no_grad():
-                action_tensor = self.policy(self.history_obs)
-                self.action = action_tensor.cpu().detach().numpy().squeeze()
+            policy_outputs = self.policy_inference([self.history_obs.astype(np.float32)])
+            self.action = np.array(policy_outputs[0], dtype=np.float32).squeeze()
+
+
+        # 脚踝力矩计算和输出：每个仿真步（500Hz，0.002秒）
+        # 使用最新的action（如果是推理周期则使用新值，否则使用上一次的值）
+        actions_scaled = self.action * self.config.action_scale
+        self.target_dof_pos = actions_scaled + self.config.default_leg_angles
+
+        # 更新手臂目标角度（如果加载了轨迹）
+        current_arm_target = self.config.default_arm_angles.copy()
+        if self.arm_trajectory is not None and len(self.arm_trajectory) > 0 and self.trajectory_dt is not None:
+            # 根据控制时间计算轨迹索引（循环播放）
+            self.trajectory_time += self.control_dt
+            self.trajectory_index = int(self.trajectory_time / self.trajectory_dt) % len(self.arm_trajectory)
             
-            # Calculate target position
-            actions_scaled = self.action * self.config.action_scale
-            self.target_dof_pos = actions_scaled + self.config.default_leg_angles
+            # 获取当前帧的目标角度（14列）
+            csv_angles = np.array(self.arm_trajectory[self.trajectory_index], dtype=np.float32)
+            
+            # 映射到手臂关节：CSV的14个值对应arm关节
+            # 如果ARM_JOINT_NUM小于14，只取前ARM_JOINT_NUM个；如果大于14，后面的保持默认值
+            num_arm_joints_from_csv = min(len(csv_angles), len(current_arm_target), magicbot.ARM_JOINT_NUM)
+            current_arm_target[:num_arm_joints_from_csv] = csv_angles[:num_arm_joints_from_csv]
 
-            # logging.info(f"bef send")
-
-            # Send control commands
-            self.send_position_commands(self.target_dof_pos, [self.config.leg_kp, self.config.leg_kd], self.config.default_arm_angles, self.config.default_waist_angles, self.config.default_head_angles)
+        # 发送控制指令（使用轨迹中的arm位置），保持500Hz输出频率
+        self.send_position_commands(
+            self.target_dof_pos,
+            [self.config.leg_kp, self.config.leg_kd],
+            current_arm_target,
+            self.config.default_waist_angles,
+            self.config.default_head_angles,
+        )
 
     def shutdown(self):
         """Shutdown controller"""

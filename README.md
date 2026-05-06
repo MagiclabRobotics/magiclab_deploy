@@ -9,9 +9,11 @@ pip install torch==2.9.1+cu130 torchvision==0.24.1+cu130 torchaudio==2.9.1+cu130
 
 prepare environment variables:
 ```
-export PYTHONPATH=/opt/magic_robotics/magic_z1_sdk/lib
+export PYTHONPATH=/opt/magic_robotics/magic_z1_sdk/lib:$PYTHONPATH
 export LD_LIBRARY_PATH=/opt/magic_robotics/magic_z1_sdk/lib:$LD_LIBRARY_PATH
-export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6
+export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6:$LD_PRELOAD
+export PYTHONPATH=/home/sean/ws_small/magicbot-z1_sdk/lib/x86_64:$PYTHONPATH
+export LD_LIBRARY_PATH=/home/sean/ws_small/magicbot-z1_sdk/lib/x86_64:$LD_LIBRARY_PATH
 ```
 
 Run deployment:
