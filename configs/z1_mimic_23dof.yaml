@@ -1,0 +1,82 @@
+# Z1 mimic (BeyondMimic) real-robot deployment — 23 DoF policy @ 50 Hz
+
+policy_path: "policy/policy.onnx"
+motion_path: "motion/simple_dance.npz"
+# Index of anchor body (torso_link) along the body axis of the .npz (24 bodies).
+motion_anchor_idx: 3
+local_ip: "192.168.54.111"
+
+simulation_dt: 0.002
+control_decimation: 10
+
+# ---- recovery / idle pose (SDK order) ----
+leg_mode: [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+# ---- mimic tracking PD (Isaac policy joint order, see utils/joint_mapping.py) ----
+# Defaults match ONNX metadata joint_stiffness / joint_damping; tune on real robot.
+# Active mimic PD (Isaac policy joint order).
+# Legs are tuned slightly more conservative than raw ONNX metadata to reduce
+# early-step velocity spikes in simulator, especially hip-roll and ankle joints.
+# kps: [104.0, 104.0, 113.057, 90.0, 90.0, 59.336, 59.336,
+#       100.0, 100.0, 59.336, 59.336, 104.0, 104.0, 59.336, 59.336,
+#       86.0, 86.0, 59.336, 59.336, 68.0, 68.0, 59.336, 59.336]
+# kds: [9.5, 9.5, 7.197, 10.5, 10.5, 3.777, 3.777,
+#       9.5, 9.5, 3.777, 3.777, 10.0, 10.0, 3.777, 3.777,
+#       12.0, 12.0, 3.777, 3.777, 11.0, 11.0, 3.777, 3.777]
+
+kps: [113.057, 113.057, 113.057, 113.057, 113.057, 59.336, 59.336,
+      113.057, 113.057, 59.336, 59.336, 113.057, 113.057, 59.336, 59.336,
+      118.672, 118.672, 59.336, 59.336, 118.672, 118.672, 59.336, 59.336]
+kds: [7.197, 7.197, 7.197, 7.197, 7.197, 3.777, 3.777,
+      7.197, 7.197, 3.777, 3.777, 7.197, 7.197, 3.777, 3.777,
+      7.555, 7.555, 3.777, 3.777, 7.555, 7.555, 3.777, 3.777]
+
+# Recovery PD for default pose (SDK order). Softer than legacy 400/500 — stable in sim bridge.
+# On real robot, increase rec_leg_kp / arm_kp if the stand feels too soft.
+rec_leg_kp: [600, 600, 500, 750, 600, 600,
+             600, 600, 500, 750, 600, 600]
+rec_leg_kd: [11, 9, 9, 15, 9, 9,
+             11, 9, 9, 15, 9, 9]
+# Keep extra_kd at zero so LowLevelSDK uses normal position PD for all leg joints.
+# Non-zero ankle extra_kd triggers the SDK ankle torque-mode branch.
+extra_kds: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+default_leg_angles: [-0.30, 0.0, 0.0, 0.65, -0.30, 0.0,
+                     -0.30, 0.0, 0.0, 0.65, -0.30, 0.0]
+# Optional additive offset in SDK leg order, applied on top of default_leg_angles.
+# Start from zeros; if startup still falls right, we can bias roll/ankle here for A/B.
+default_leg_pose_offset: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+arm_mode: [3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+arm_kp: [120, 200, 200, 200, 60, 120, 200, 200, 200, 60]
+arm_kd: [6, 10, 10, 13, 8, 6, 10, 10, 13, 8]
+default_arm_angles: [0.2, 0.15, 0.0, 1.0, 0.0,
+                     0.2, -0.15, 0.0, 1.0, 0.0]
+
+waist_mode: [3]
+waist_kp: [60]
+waist_kd: [6]
+default_waist_angles: [0.0]
+
+head_mode: [3]
+head_kp: [50]
+head_kd: [8]
+default_head_angles: [0.0]
+
+interp_duration: 3.0
+# Default pose PD: hybrid = stiff legs (rec_leg_kp) + soft arms (mimic kps); sim stand after touchdown.
+default_pose_gain_mode: hybrid
+recovery_gain_ramp: true
+recovery_gain_ramp_start: 0.2
+recovery_gain_ramp_end: 1
+recovery_kp_scale: 1
+# Print obs/action debug for first N policy steps (see sim2sim_mujoco.py debug_print).
+debug_steps: 1000
+# Print sim2sim-style raw policy obs/action for first N policy steps.
+policy_log_steps: 10
+
+# Real-robot safety (sim2sim: --action_clip / --torque_clip). Set null to disable.
+action_clip: null
+hip_roll_action_clip: null
+torque_clip: null
