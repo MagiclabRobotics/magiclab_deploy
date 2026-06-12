@@ -5,7 +5,7 @@ Observation layout (124,) matches ``scripts/sim2sim_mujoco.py`` / Isaac Lab:
     obs = [ command (46) | motion_anchor_ori_b (6) | base_ang_vel (3) |
             joint_pos_rel (23) | joint_vel (23) | actions (23) ]
 
-Control flow mirrors ``magiclab_deploy_python/deploy_real_z1.py``:
+Control flow mirrors:
   zero torque -> interpolate to default -> wait for start -> active mimic loop.
 
 Usage:
@@ -15,13 +15,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import csv
 import logging
 import os
+import select
 import signal
 import sys
+import termios
 import threading
 import time
+import tty
 from enum import Enum
 
 import magicbot_z1_python as magicbot
@@ -43,87 +45,18 @@ from utils.math_utils import (
 from utils.motion import Motion
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-LOG_PATH = os.path.join(PROJECT_ROOT, "log.txt")
-LOG_CSV_PATH = os.path.join(PROJECT_ROOT, "log.csv")
 
+# Shared exit flag for the signal handler and the control loop.
 running = True
 
-
-OBS55_COLUMN_NAMES = (
-    [f"cmd_joint_pos/{name}" for name in POLICY_JOINT_NAMES]
-    + [f"cmd_joint_vel/{name}" for name in POLICY_JOINT_NAMES]
-    + [
-        "motion_anchor_ori_6d/x1",
-        "motion_anchor_ori_6d/y1",
-        "motion_anchor_ori_6d/z1",
-        "motion_anchor_ori_6d/x2",
-        "motion_anchor_ori_6d/y2",
-        "motion_anchor_ori_6d/z2",
-        "base_ang_vel/x",
-        "base_ang_vel/y",
-        "base_ang_vel/z",
-    ]
-)
-
-OBS_FULL_EXTRA_COLUMN_NAMES = (
-    [f"joint_pos_rel/{name}" for name in POLICY_JOINT_NAMES]
-    + [f"joint_vel/{name}" for name in POLICY_JOINT_NAMES]
-    + [f"last_action/{name}" for name in POLICY_JOINT_NAMES]
-)
-
-CONTROL_DEBUG_COLUMN_NAMES = (
-    [f"target_q/{name}" for name in POLICY_JOINT_NAMES]
-    + [f"cmd_q/{name}" for name in POLICY_JOINT_NAMES]
-    + [f"tau_pd/{name}" for name in POLICY_JOINT_NAMES]
-)
-
-ANCHOR_QUAT_COLUMN_NAMES = (
-    [f"robot_anchor_quat/{axis}" for axis in ("w", "x", "y", "z")]
-    + [f"motion_anchor_quat_raw/{axis}" for axis in ("w", "x", "y", "z")]
-    + [f"motion_anchor_quat_aligned/{axis}" for axis in ("w", "x", "y", "z")]
-    + [f"anchor_rel_quat/{axis}" for axis in ("w", "x", "y", "z")]
-)
-
-
-class _Tee:
-    """Write to log file and the original stream."""
-
-    def __init__(self, log_file, stream):
-        self._log_file = log_file
-        self._stream = stream
-
-    def write(self, data):
-        if data:
-            self._log_file.write(data)
-            self._log_file.flush()
-            self._stream.write(data)
-            self._stream.flush()
-
-    def flush(self):
-        self._log_file.flush()
-        self._stream.flush()
-
-    def fileno(self):
-        return self._stream.fileno()
-
-    def isatty(self):
-        return self._stream.isatty()
-
-
 def setup_project_logging() -> None:
-    log_file = open(LOG_PATH, "w", encoding="utf-8", buffering=1)
-    sys.stdout = _Tee(log_file, sys.stdout)
-    sys.stderr = _Tee(log_file, sys.stderr)
+    """Configure standard logging."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
         force=True,
     )
-    logging.info("Logging to %s", LOG_PATH)
-
-
-
 
 class ControllerState(Enum):
     ZERO_TORQUE = 0
@@ -132,28 +65,93 @@ class ControllerState(Enum):
     ACTIVE_CONTROL = 3
     DAMPING = 4
 
-
 def parse_csv_list(s: str, dtype=str):
+    """Split comma-separated ONNX metadata into typed values."""
     return [dtype(x) for x in s.split(",") if x != ""]
 
-
 def load_policy_metadata(onnx_path: str) -> dict:
+    """Load action scaling, defaults, and joint names from ONNX metadata."""
     model = onnx.load(onnx_path)
     return {p.key: p.value for p in model.metadata_props}
 
-
 def signal_handler(signum, frame):
+    """Stop input devices and exit cleanly on Ctrl-C."""
     global running
     running = False
     logging.info("Received interrupt signal (%s), exiting...", signum)
+    global controller_instance
+    if controller_instance is not None:
+        controller_instance.stop_input_device()
     sys.exit(0)
 
+controller_instance = None
+
+class SSHKeyboardController:
+    """Fallback keyboard control when no gamepad is present."""
+
+    def __init__(self):
+        """Initialize keyboard input state."""
+        self.btn = [False, False, False, False]
+        self.e_stop = False
+        self._fd = None
+        self._old_settings = None
+        self.enabled = sys.stdin.isatty()
+
+    def start(self):
+        """Switch stdin into cbreak mode."""
+        if not self.enabled:
+            return False
+        self._fd = sys.stdin.fileno()
+        self._old_settings = termios.tcgetattr(self._fd)
+        tty.setcbreak(self._fd)
+        return True
+
+    def stop(self):
+        """Restore terminal settings on shutdown."""
+        if self._fd is not None and self._old_settings is not None:
+            termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old_settings)
+        self._fd = None
+        self._old_settings = None
+
+    def poll(self):
+        """Return the same tuple shape as the gamepad path."""
+        if not self.enabled or self._fd is None:
+            return 0.0, 0.0, self.e_stop, tuple(self.btn)
+
+        pressed = False
+        while True:
+            readable, _, _ = select.select([sys.stdin], [], [], 0.0)
+            if not readable:
+                break
+            ch = sys.stdin.read(1)
+            if not ch:
+                break
+            pressed = True
+            key = ch.lower()
+            if key == "j":
+                self.btn[0] = True
+            elif key == "k":
+                self.btn[1] = True
+            elif key == "u":
+                self.btn[2] = True
+            elif key == "x":
+                self.btn[3] = True
+            elif ch == " ":
+                self.e_stop = True
+
+        btn = tuple(self.btn)
+        if pressed:
+            self.btn = [False, False, False, False]
+        return 0.0, 0.0, self.e_stop, btn
 
 class MimicZ1Controller:
     def __init__(self, config: Config):
+        global controller_instance
+        """Initialize policy, motion, input, and robot state."""
         self.config = config
         self.robot = None
         self.controller = None
+        self.robot_ready = False
         self.state = ControllerState.ZERO_TORQUE
 
         if not os.path.exists(config.policy_path):
@@ -170,6 +168,7 @@ class MimicZ1Controller:
                 meta_joint_names,
             )
 
+        """Policy metadata drives action scaling and the default pose."""
         self.action_scale = np.array(parse_csv_list(md["action_scale"], float), dtype=np.float32)
         self.default_q = np.array(parse_csv_list(md["default_joint_pos"], float), dtype=np.float32)
         self.anchor_body_name = md.get("anchor_body_name", "torso_link").strip()
@@ -178,12 +177,15 @@ class MimicZ1Controller:
         assert len(config.kds) == NUM_POLICY_JOINTS
         assert len(config.extra_kds) == magicbot.LEG_JOINT_NUM
 
+        """Keep extra ankle damping disabled for the default pose path."""
         self.zero_extra_kds = np.zeros(magicbot.LEG_JOINT_NUM, dtype=np.float32)
 
+        """Create the ONNX runtime session for policy inference."""
         self.policy_session = ort.InferenceSession(config.policy_path, providers=["CPUExecutionProvider"])
         self.policy_input_name = self.policy_session.get_inputs()[0].name
         logging.info("Policy ONNX loaded: input=%s", self.policy_session.get_inputs()[0].shape)
 
+        """Load the reference motion used to build the observation command segment."""
         self.motion = Motion(config.motion_path, anchor_body_index=config.motion_anchor_idx)
         self.motion_dt = 1.0 / self.motion.fps
         self.motion_steps_per_policy = max(1, int(round(config.policy_dt / self.motion_dt)))
@@ -197,6 +199,7 @@ class MimicZ1Controller:
             self.anchor_body_name,
         )
 
+        """Policy latch state."""
         self.last_action = np.zeros(NUM_POLICY_JOINTS, dtype=np.float32)
         self.target_q = self.default_q.copy()
         self.motion_t = 0
@@ -204,6 +207,7 @@ class MimicZ1Controller:
         self.policy_step = 0
         self.next_policy_leg_seq: int | None = None
 
+        """Latest SDK callbacks."""
         self.leg_joint_state = None
         self.arm_joint_state = None
         self.waist_joint_state = None
@@ -216,20 +220,26 @@ class MimicZ1Controller:
         self._waist_state_t: float | None = None
         self._imu_state_t: float | None = None
         self._leg_state_seq = 0
-        self._csv_file = None
-        self._csv_writer = None
+        """Latched A/B/X/Y buttons from either keyboard or gamepad."""
         self.cmd_btn = (False, False, False, False)
-        self.gamepad = gamepad_reader_btp.Gamepad()
+        self.keyboard = SSHKeyboardController()
+        self.use_keyboard = self.keyboard.start()
+        self.gamepad = None
+        if self.use_keyboard:
+            self.input_command = self.keyboard.poll
+        else:
+            self.gamepad = gamepad_reader_btp.Gamepad()
+            self.input_command = self.gamepad.get_command
         self.joystick_thread = None
         self.joystick_running = True
 
-        self._init_obs_csv()
+        """Precompute policy-order gains and SDK-order default pose arrays."""
         self._init_sdk_arrays()
-        logging.info("Default pose PD mode: %s", self.config.default_pose_gain_mode)
-        logging.info("Default leg pose: %s", np.array2string(self.default_leg, precision=3, separator=", "))
-        self.initialize_robot()
+        self.robot_ready = self.initialize_robot()
+        controller_instance = self
 
     def _validate_config_dimensions(self) -> None:
+        """Guard against YAML vector length mismatches."""
         expected = {
             "default_leg_angles": magicbot.LEG_JOINT_NUM,
             "rec_leg_kp": magicbot.LEG_JOINT_NUM,
@@ -264,6 +274,7 @@ class MimicZ1Controller:
             raise ValueError("Policy-to-SDK mapping exceeds robot joint count: " + ", ".join(bad_map))
 
     def _init_sdk_arrays(self):
+        """Convert policy-order gains into per-group SDK arrays."""
         self._validate_config_dimensions()
         n_leg = magicbot.LEG_JOINT_NUM
         n_arm = magicbot.ARM_JOINT_NUM
@@ -288,6 +299,7 @@ class MimicZ1Controller:
                 self.waist_kp_sdk[idx] = self.config.kps[pi]
                 self.waist_kd_sdk[idx] = self.config.kds[pi]
 
+        """Default pose is stored in SDK joint order."""
         self.default_leg = self.config.default_leg_angles.copy()
         self.default_arm = self.config.default_arm_angles.copy()
         self.default_waist = self.config.default_waist_angles.copy()
@@ -298,22 +310,8 @@ class MimicZ1Controller:
         self.init_dof_pos_waist = np.zeros(n_waist, dtype=np.float32)
         self.init_dof_pos_head = np.zeros(n_head, dtype=np.float32)
 
-    def _init_obs_csv(self) -> None:
-        self._csv_file = open(LOG_CSV_PATH, "w", encoding="utf-8", newline="")
-        self._csv_writer = csv.writer(self._csv_file)
-        self._csv_writer.writerow([
-            "policy_step",
-            "motion_t",
-            *OBS55_COLUMN_NAMES,
-            *OBS_FULL_EXTRA_COLUMN_NAMES,
-            *CONTROL_DEBUG_COLUMN_NAMES,
-            *ANCHOR_QUAT_COLUMN_NAMES,
-        ])
-        self._csv_file.flush()
-        logging.info("Logging full policy obs and anchor quats to %s", LOG_CSV_PATH)
-
-    # ------------------------------------------------------------------ SDK ---
     def initialize_robot(self):
+        """Bring up the SDK and subscribe to state streams."""
         try:
             self.robot = magicbot.MagicRobot()
             if not self.robot.initialize(self.config.local_ip):
@@ -351,31 +349,38 @@ class MimicZ1Controller:
             return False
 
     def wait_for_sensor_data(self):
+        """Block until the control loop has IMU and leg state data."""
         logging.info("Waiting for sensor data...")
         while self.leg_joint_state is None or self.body_imu_data is None:
             time.sleep(self.config.control_dt * 10)
 
     def body_imu_callback(self, imu_data):
+        """IMU callback from SDK."""
         self.body_imu_data = imu_data
         self._imu_state_t = time.perf_counter()
 
     def leg_state_callback(self, joint_state):
+        """Leg joint state callback."""
         self.leg_joint_state = joint_state
         self._leg_state_t = time.perf_counter()
         self._leg_state_seq += 1
 
     def arm_state_callback(self, joint_state):
+        """Arm joint state callback."""
         self.arm_joint_state = joint_state
         self._arm_state_t = time.perf_counter()
 
     def waist_state_callback(self, joint_state):
+        """Waist joint state callback."""
         self.waist_joint_state = joint_state
         self._waist_state_t = time.perf_counter()
 
     def head_state_callback(self, joint_state):
+        """Head joint state callback."""
         self.head_joint_state = joint_state
 
     def _read_group_arrays(self, joint_state, n_joints):
+        """Convert one SDK joint-group message into plain arrays."""
         q = np.zeros(n_joints, dtype=np.float32)
         qd = np.zeros(n_joints, dtype=np.float32)
         if joint_state is None or joint_state.joints is None:
@@ -386,6 +391,7 @@ class MimicZ1Controller:
         return q, qd
 
     def get_policy_joint_state(self):
+        """Gather current robot state in policy joint order."""
         leg_q, leg_qd = self._read_group_arrays(self.leg_joint_state, magicbot.LEG_JOINT_NUM)
         arm_q, arm_qd = self._read_group_arrays(self.arm_joint_state, magicbot.ARM_JOINT_NUM)
         waist_q, waist_qd = self._read_group_arrays(self.waist_joint_state, magicbot.WAIST_JOINT_NUM)
@@ -402,15 +408,18 @@ class MimicZ1Controller:
         return q, qd
 
     def get_imu_data(self):
+        """Return IMU quaternion and angular velocity as numpy arrays."""
         ori = np.array(self.body_imu_data.orientation, dtype=np.float32)
         omega = np.array(self.body_imu_data.angular_velocity, dtype=np.float32)
         return ori, omega
 
     def get_robot_anchor_quat(self) -> np.ndarray:
+        """Use body IMU orientation as the robot anchor frame."""
         anchor_quat, _ = self.get_imu_data()
         return anchor_quat.astype(np.float32)
 
     def _motion_anchor_quat_aligned(self) -> np.ndarray:
+        """Apply startup yaw alignment once ACTIVE_CONTROL begins."""
         motion_anchor_quat = self.motion.anchor_quat_at(self.motion_t).astype(np.float32)
         if self.motion_world_align_quat is None:
             return motion_anchor_quat
@@ -418,6 +427,7 @@ class MimicZ1Controller:
 
     # ----------------------------------------------------------- observation ---
     def build_obs(self) -> np.ndarray:
+        """Build the 124-dim observation consumed by the policy."""
         q, qd = self.get_policy_joint_state()
         _, omega = self.get_imu_data()
         base_ang_vel_b = omega.astype(np.float32)
@@ -440,7 +450,7 @@ class MimicZ1Controller:
         return obs
 
     def set_action(self, action: np.ndarray) -> np.ndarray:
-        """Latch policy action -> target_q (mirrors sim2sim_mujoco.MuJoCoZ1Sim2Sim.set_action)."""
+        """Latch policy action into the current target pose."""
         if self.config.action_clip is not None:
             action = np.clip(action, -self.config.action_clip, self.config.action_clip)
         if self.config.hip_roll_action_clip is not None:
@@ -456,200 +466,34 @@ class MimicZ1Controller:
         return self.last_action
 
     def compute_pd_torque(self, q: np.ndarray, qd: np.ndarray) -> np.ndarray:
-        """PD torque at current state (mirrors sim2sim_mujoco.MuJoCoZ1Sim2Sim.apply_pd)."""
+        """Compute policy-order PD torque."""
         tau = self.config.kps * (self.target_q - q) - self.config.kds * qd
         if self.config.torque_clip is not None:
             tau = np.clip(tau, -self.config.torque_clip, self.config.torque_clip)
         return tau
 
     def command_q_from_pd(self, q: np.ndarray, qd: np.ndarray) -> np.ndarray:
-        """Position targets that realize torque_clip under implicit PD (real-robot send path)."""
+        """Convert torque-clipped PD back into position targets."""
         if self.config.torque_clip is None:
             return self.target_q
         tau = self.compute_pd_torque(q, qd)
         return q + (tau + self.config.kds * qd) / self.config.kps
 
-    def log_policy_io(self, step: int, obs: np.ndarray, action: np.ndarray) -> None:
-        if step >= self.config.policy_log_steps:
-            return
-        print(f"========== policy step {step}  motion_t={self.motion_t} ==========")
-        print(np.array2string(obs, precision=6, suppress_small=False, max_line_width=100000))
-        print(np.array2string(action, precision=6, suppress_small=False, max_line_width=100000))
-        print()
-
-    def log_obs55_csv(
-        self,
-        policy_step: int,
-        obs: np.ndarray,
-        q: np.ndarray | None = None,
-        qd: np.ndarray | None = None,
-    ) -> None:
-        if self._csv_writer is None:
-            return
-        if q is None or qd is None:
-            q, qd = self.get_policy_joint_state()
-        cmd_q = self.command_q_from_pd(q, qd).astype(np.float32)
-        tau_pd = self.compute_pd_torque(q, qd).astype(np.float32)
-        robot_anchor_quat = self.get_robot_anchor_quat().astype(np.float32)
-        motion_anchor_quat_raw = self.motion.anchor_quat_at(self.motion_t).astype(np.float32)
-        motion_anchor_quat_aligned = self._motion_anchor_quat_aligned().astype(np.float32)
-        anchor_rel_quat = quat_relative(robot_anchor_quat, motion_anchor_quat_aligned).astype(np.float32)
-        row = [
-            policy_step,
-            self.motion_t,
-            *obs[:55].astype(float).tolist(),
-            *obs[55:124].astype(float).tolist(),
-            *self.target_q.astype(float).tolist(),
-            *cmd_q.astype(float).tolist(),
-            *tau_pd.astype(float).tolist(),
-            *robot_anchor_quat.astype(float).tolist(),
-            *motion_anchor_quat_raw.astype(float).tolist(),
-            *motion_anchor_quat_aligned.astype(float).tolist(),
-            *anchor_rel_quat.astype(float).tolist(),
-        ]
-        self._csv_writer.writerow(row)
-        self._csv_file.flush()
-
     def run_policy(self, obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Run the ONNX policy and latch the result."""
         raw_action = self.policy_session.run(None, {self.policy_input_name: obs.reshape(1, -1)})[0].reshape(-1)
         action = self.set_action(raw_action)
         return action, raw_action
 
-    def _sensor_ages_s(self, now: float | None = None) -> dict[str, float | None]:
-        now = time.perf_counter() if now is None else now
-        ages: dict[str, float | None] = {}
-        for name, t in (
-            ("leg", self._leg_state_t),
-            ("arm", self._arm_state_t),
-            ("waist", self._waist_state_t),
-            ("imu", self._imu_state_t),
-        ):
-            ages[name] = None if t is None else now - t
-        return ages
-
     def _trigger_safety_stop(self, reason: str) -> None:
+        """Enter damping after a safety trigger."""
         logging.warning("Safety stop: %s", reason)
         self.e_stop_active = True
         self.state = ControllerState.DAMPING
         self.enter_damping_state()
 
-    def debug_print(self, step: int, obs: np.ndarray, action: np.ndarray, tau: np.ndarray) -> None:
-        np.set_printoptions(precision=3, suppress=True, linewidth=160)
-        cmd_jp = obs[0:23]
-        cmd_jv = obs[23:46]
-        anchor6d = obs[46:52]
-        bav = obs[52:55]
-        jp_rel = obs[55:78]
-        jv = obs[78:101]
-        last_act = obs[101:124]
-        q, qd = self.get_policy_joint_state()
-        pelvis_quat, omega = self.get_imu_data()
-        torso_quat = self.get_robot_anchor_quat()
-        motion_quat_raw = self.motion.anchor_quat_at(self.motion_t).astype(np.float32)
-        motion_quat_aligned = self._motion_anchor_quat_aligned()
-        anchor_rel_quat = quat_relative(torso_quat, motion_quat_aligned).astype(np.float32)
-        pelvis_pos = np.zeros(3, dtype=np.float32)
-        pelvis_lin_vel = np.zeros(3, dtype=np.float32)
-
-        ages = self._sensor_ages_s()
-        age_str = ", ".join(
-            f"{k}={v:.3f}s" if v is not None else f"{k}=n/a" for k, v in ages.items()
-        )
-        print(f"\n========== step {step}  motion_t={self.motion_t} ==========")
-        print(f"sensor age     : {age_str}")
-        print(f"pelvis pos     : {pelvis_pos}")
-        print(f"pelvis quat    : {pelvis_quat}")
-        print(f"pelvis lin vel : {pelvis_lin_vel}")
-        print(f"torso quat     : {torso_quat}")
-        print(f"pelvis ang vel : {omega}  (body frame)")
-        print(f"motion quat    : {motion_quat_raw}")
-        print(f"motion quat'   : {motion_quat_aligned}")
-        print(f"anchor rel rpy : {np.rad2deg(quat_to_rpy(anchor_rel_quat))} deg")
-        print(f"q (Isaac order): {q}")
-        print(f"qd(Isaac order): {qd}")
-        print("--- obs ---")
-        print(f"cmd joint_pos  : {cmd_jp}")
-        print(f"cmd joint_vel  : {cmd_jv}")
-        print(f"anchor_ori_6d  : {anchor6d}")
-        print(f"base_ang_vel_b : {bav}")
-        print(f"joint_pos_rel  : {jp_rel}")
-        print(f"joint_vel      : {jv}")
-        print(f"last_action    : {last_act}")
-        print("--- io ---")
-        print(f"action (new)   : {action}")
-        print(
-            f"action |max|   : {np.abs(action).max():.3f}  "
-            f"joint={POLICY_JOINT_NAMES[int(np.argmax(np.abs(action)))]}"
-        )
-        print(f"target_q       : {self.target_q}")
-        print(f"torque         : {tau}")
-        print(
-            f"torque |max|   : {np.abs(tau).max():.2f}  "
-            f"joint={POLICY_JOINT_NAMES[int(np.argmax(np.abs(tau)))]}"
-        )
-        ankle_torque_names = (
-            "left_ankle_pitch_joint",
-            "right_ankle_pitch_joint",
-            "left_ankle_roll_joint",
-            "right_ankle_roll_joint",
-        )
-        ankle_torque_str = ", ".join(
-            f"{joint_name}={tau[POLICY_JOINT_NAMES.index(joint_name)]:+.3f}"
-            for joint_name in ankle_torque_names
-        )
-        print(f"ankle torque   : {ankle_torque_str}")
-        self._print_tracking_diagnostics(cmd_jp, cmd_jv, q, qd)
-        self._print_roll_joint_diagnostics(cmd_jp, q, action, tau)
-
-    def _print_tracking_diagnostics(
-        self,
-        cmd_jp: np.ndarray,
-        cmd_jv: np.ndarray,
-        q: np.ndarray,
-        qd: np.ndarray,
-    ) -> None:
-        pos_err = q - cmd_jp
-        vel_err = qd - cmd_jv
-        target_err = self.target_q - cmd_jp
-        print("--- tracking diag ---")
-        for label, values in (
-            ("q-cmd", pos_err),
-            ("qd-cmd", vel_err),
-            ("target-cmd", target_err),
-        ):
-            top_idx = np.argsort(np.abs(values))[-5:][::-1]
-            parts = [
-                f"{POLICY_JOINT_NAMES[i]}={values[i]:+.3f}"
-                for i in top_idx
-            ]
-            print(f"{label:10s}: " + ", ".join(parts))
-
-    def _print_roll_joint_diagnostics(
-        self,
-        cmd_jp: np.ndarray,
-        q: np.ndarray,
-        action: np.ndarray,
-        tau: np.ndarray,
-    ) -> None:
-        diag_joint_names = (
-            "left_hip_roll_joint",
-            "right_hip_roll_joint",
-            "left_ankle_roll_joint",
-            "right_ankle_roll_joint",
-        )
-        print("--- roll joint diag ---")
-        for joint_name in diag_joint_names:
-            idx = POLICY_JOINT_NAMES.index(joint_name)
-            print(
-                f"{joint_name:24s}: "
-                f"cmd={cmd_jp[idx]:+7.3f}  "
-                f"q={q[idx]:+7.3f}  "
-                f"target={self.target_q[idx]:+7.3f}  "
-                f"action={action[idx]:+7.3f}  "
-                f"tau={tau[idx]:+7.3f}"
-            )
-
     def policy_targets_to_sdk(self, target_q_policy: np.ndarray):
+        """Map policy-order targets into SDK joint-group arrays."""
         leg = self.default_leg.copy()
         arm = self.default_arm.copy()
         waist = self.default_waist.copy()
@@ -673,6 +517,7 @@ class MimicZ1Controller:
         waist_fill: float = 0.0,
         head_fill: float = 0.0,
     ):
+        """Map policy-order values into SDK joint-group arrays."""
         leg = np.full(magicbot.LEG_JOINT_NUM, leg_fill, dtype=np.float32)
         arm = np.full(magicbot.ARM_JOINT_NUM, arm_fill, dtype=np.float32)
         waist = np.full(magicbot.WAIST_JOINT_NUM, waist_fill, dtype=np.float32)
@@ -689,6 +534,7 @@ class MimicZ1Controller:
 
     # -------------------------------------------------------------- commands ---
     def send_zero_torque_commands(self):
+        """Zero-torque command for all joint groups."""
         if self.controller is None:
             return
         for publish, n in (
@@ -718,6 +564,7 @@ class MimicZ1Controller:
         waist_kd,
         head_pos,
     ):
+        """Position-control command for all joint groups."""
         if self.controller is None:
             return
 
@@ -772,6 +619,7 @@ class MimicZ1Controller:
         self.controller.publish_head_command(head_cmd)
 
     def _default_pose_gains(self, gain_scale: float = 1.0):
+        """Hybrid default pose: recovery legs + mimic arms/waist/head."""
         ramp_start = self.config.recovery_gain_ramp_start
         ramp_end = self.config.recovery_gain_ramp_end
         alpha = float(gain_scale)
@@ -781,41 +629,19 @@ class MimicZ1Controller:
         else:
             s = ramp_end * self.config.recovery_kp_scale
 
-        mode = self.config.default_pose_gain_mode
-        if mode == "mimic":
-            return (
-                self.leg_kp_sdk * s,
-                self.leg_kd_sdk * s,
-                self.arm_kp_sdk * s,
-                self.arm_kd_sdk * s,
-                self.waist_kp_sdk * s,
-                self.waist_kd_sdk * s,
-                self.config.head_kp * s,
-                self.config.head_kd * s,
-            )
-        if mode == "hybrid":
-            return (
-                self.config.rec_leg_kp * s,
-                self.config.rec_leg_kd * s,
-                self.arm_kp_sdk * s,
-                self.arm_kd_sdk * s,
-                self.waist_kp_sdk * s,
-                self.waist_kd_sdk * s,
-                self.config.head_kp * s,
-                self.config.head_kd * s,
-            )
         return (
             self.config.rec_leg_kp * s,
             self.config.rec_leg_kd * s,
-            self.config.arm_kp * s,
-            self.config.arm_kd * s,
-            self.config.waist_kp * s,
-            self.config.waist_kd * s,
+            self.arm_kp_sdk * s,
+            self.arm_kd_sdk * s,
+            self.waist_kp_sdk * s,
+            self.waist_kd_sdk * s,
             self.config.head_kp * s,
             self.config.head_kd * s,
         )
 
     def send_default_pose(self, gain_scale: float = 1.0):
+        """Publish the interpolated standing pose."""
         leg_kp, leg_kd, arm_kp, arm_kd, waist_kp, waist_kd, _, _ = self._default_pose_gains(gain_scale)
         self.send_position_commands(
             self.default_leg,
@@ -832,6 +658,7 @@ class MimicZ1Controller:
         )
 
     def send_active_targets(self):
+        """Position-control path used during active mimic tracking."""
         q, qd = self.get_policy_joint_state()
         cmd_q = self.command_q_from_pd(q, qd)
         leg, arm, waist, head = self.policy_targets_to_sdk(cmd_q)
@@ -850,6 +677,7 @@ class MimicZ1Controller:
         )
 
     def send_active_torques(self):
+        """Torque-control path retained for emergency/debug use."""
         q, qd = self.get_policy_joint_state()
         tau = self.compute_pd_torque(q, qd)
         leg_tau, arm_tau, waist_tau, _ = self.policy_values_to_sdk(tau)
@@ -920,12 +748,13 @@ class MimicZ1Controller:
 
     # ----------------------------------------------------------- state machine
     def joystick_loop(self):
+        """Poll keyboard/gamepad input and latch buttons."""
         while self.joystick_running and running:
             try:
-                _, _, e_stop, btn = self.gamepad.get_command()
+                _, _, e_stop, btn = self.input_command()
                 self.cmd_btn = btn
                 if e_stop:
-                    logging.info("Emergency stop from gamepad")
+                    logging.info("Emergency stop from input device")
                     self.e_stop_active = True
                     break
                 time.sleep(0.01)
@@ -933,18 +762,26 @@ class MimicZ1Controller:
                 logging.error("Joystick error: %s", exc)
                 time.sleep(0.1)
 
+    def stop_input_device(self):
+        """Restore keyboard state if cbreak mode was enabled."""
+        if self.use_keyboard:
+            self.keyboard.stop()
+
     def start_joystick_thread(self):
+        """Background thread keeps input handling separate from control timing."""
         self.joystick_thread = threading.Thread(target=self.joystick_loop, daemon=True)
         self.joystick_thread.start()
 
     def zero_torque_state(self):
-        logging.info("Zero torque — press A to move to default pose")
+        """Hold zero torque until the user requests the default pose."""
+        logging.info("Zero torque -> wait for Key J or Button A")
         self.state = ControllerState.ZERO_TORQUE
         while not self.cmd_btn[0] and running and not self.e_stop_active:
             self.send_zero_torque_commands()
             time.sleep(self.config.control_dt)
 
     def move_to_default_pos(self):
+        """Interpolate current pose to the default stance."""
         self.state = ControllerState.MOVE_TO_DEFAULT
         num_step = int(self.config.interp_duration / self.config.control_dt)
         self.init_dof_pos_leg, _ = self._read_group_arrays(self.leg_joint_state, magicbot.LEG_JOINT_NUM)
@@ -956,15 +793,7 @@ class MimicZ1Controller:
         target_arm = self.default_arm.copy()
         target_waist = self.default_waist.copy()
         target_head = self.default_head.copy()
-
-        logging.info(
-            "Interp start leg=%s arm=%s waist=%s",
-            np.array2string(self.init_dof_pos_leg, precision=2, separator=", "),
-            np.array2string(self.init_dof_pos_arm, precision=2, separator=", "),
-            np.array2string(self.init_dof_pos_waist, precision=2, separator=", "),
-        )
-        yaw0 = yaw_from_quat(self.motion.pelvis_quat_at(0))
-        logging.info("Inherited motion[0] pelvis yaw = %+.2f deg", np.rad2deg(yaw0))
+        _ = yaw_from_quat(self.motion.pelvis_quat_at(0))
 
         interval = self.config.control_dt
         next_t = time.perf_counter() + interval
@@ -996,7 +825,8 @@ class MimicZ1Controller:
                 time.sleep(sleep)
 
     def default_pos_state(self):
-        logging.info("Default pose — press B to start mimic")
+        """Hold the default stance until mimic is started."""
+        logging.info("Default pose -> wait for Key K or Button B")
         self.state = ControllerState.DEFAULT_POSITION
         interval = self.config.control_dt
         next_t = time.perf_counter() + interval
@@ -1018,15 +848,10 @@ class MimicZ1Controller:
             # Run policy immediately on the first ACTIVE_CONTROL tick, then at fixed policy_dt.
             self.policy_step = 0
             self.next_policy_leg_seq = self._leg_state_seq
-            logging.info(
-                "Safety: action_clip=%s hip_roll_action_clip=%s torque_clip=%s",
-                self.config.action_clip,
-                self.config.hip_roll_action_clip,
-                self.config.torque_clip,
-            )
-            logging.info("Aligned motion[0] anchor to current robot anchor for ACTIVE_CONTROL start")
+            logging.info("Active mimic control")
 
     def run_active_control(self):
+        """Main policy loop: observe -> infer -> send targets."""
         if self.e_stop_active:
             return
         self.counter += 1
@@ -1034,14 +859,7 @@ class MimicZ1Controller:
             self.next_policy_leg_seq = self._leg_state_seq
         if self._leg_state_seq >= self.next_policy_leg_seq:
             obs = self.build_obs()
-            action, raw_action = self.run_policy(obs)
-            policy_step = self.policy_step
-            q, qd = self.get_policy_joint_state()
-            self.log_obs55_csv(policy_step, obs, q, qd)
-            self.log_policy_io(policy_step, obs, raw_action)
-            if policy_step < self.config.debug_steps:
-                tau = self.compute_pd_torque(q, qd)
-                self.debug_print(policy_step, obs, action, tau)
+            action, _ = self.run_policy(obs)
             self.motion_t = (self.motion_t + self.motion_steps_per_policy) % self.motion.T
             self.policy_step += 1
             self.next_policy_leg_seq += self.config.control_decimation
@@ -1051,40 +869,32 @@ class MimicZ1Controller:
             self.send_active_targets()
 
     def enter_damping_state(self):
+        """Final low-torque state before shutdown."""
         self.state = ControllerState.DAMPING
         self.send_zero_torque_commands()
 
     def shutdown(self):
-        if self._csv_file is not None:
-            self._csv_file.close()
-            self._csv_file = None
+        """Tear down input and return the robot to damping."""
+        self.stop_input_device()
         if self.robot:
             self.enter_damping_state()
             self.robot.disconnect()
             self.robot.shutdown()
 
-
 def main():
+    """CLI entrypoint for the deployment loop."""
     global running
     setup_project_logging()
     signal.signal(signal.SIGINT, signal_handler)
 
     parser = argparse.ArgumentParser(description="Deploy Z1 mimic policy on real robot")
     parser.add_argument("--config", type=str, default="z1_mimic_23dof.yaml")
-    parser.add_argument(
-        "--debug_steps",
-        type=int,
-        default=None,
-        help="Print full obs/action/tau for the first N policy steps (overrides config).",
-    )
     args = parser.parse_args()
 
     config_path = os.path.join("configs", args.config)
     config = Config(config_path)
-    if args.debug_steps is not None:
-        config.debug_steps = args.debug_steps
     controller = MimicZ1Controller(config)
-    if not controller.robot:
+    if not controller.robot_ready:
         return -1
 
     try:
@@ -1101,7 +911,7 @@ def main():
         if controller.e_stop_active:
             return 0
 
-        logging.info("Active mimic control — press Y to stop")
+        logging.info("Active mimic control — press Key X or Button Y to stop")
         interval = config.control_dt
         next_t = time.perf_counter() + interval
         while (
@@ -1128,7 +938,6 @@ def main():
         controller.shutdown()
         logging.info("Exit")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

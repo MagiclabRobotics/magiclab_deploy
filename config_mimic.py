@@ -54,12 +54,6 @@ class Config:
         self.recovery_gain_ramp_start = float(config.get("recovery_gain_ramp_start", 0.2))
         self.recovery_gain_ramp_end = float(config.get("recovery_gain_ramp_end", 1.0))
         self.recovery_kp_scale = float(config.get("recovery_kp_scale", 1.0))
-        if "default_pose_gain_mode" in config:
-            self.default_pose_gain_mode = str(config["default_pose_gain_mode"]).strip().lower()
-        else:
-            self.default_pose_gain_mode = "mimic" if config.get("default_pose_use_mimic_gains", True) else "recovery"
-        if self.default_pose_gain_mode not in ("mimic", "recovery", "hybrid"):
-            raise ValueError(f"default_pose_gain_mode must be mimic|recovery|hybrid, got {self.default_pose_gain_mode!r}")
 
         # Match magicbot-mimic/scripts/sim2sim_mujoco.py (--action_clip / --torque_clip, default off).
         ac = config.get("action_clip")
@@ -72,9 +66,6 @@ class Config:
 
         self.kps = np.array(config["kps"], dtype=np.float32)
         self.kds = np.array(config["kds"], dtype=np.float32)
-
-        self.debug_steps = int(config.get("debug_steps", 0))
-        self.policy_log_steps = int(config.get("policy_log_steps", 10))
 
         self.num_obs = 124
         self.num_actions = 23

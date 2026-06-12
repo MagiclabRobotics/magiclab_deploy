@@ -4,7 +4,7 @@ policy_path: "policy/policy.onnx"
 motion_path: "motion/simple_dance.npz"
 # Index of anchor body (torso_link) along the body axis of the .npz (24 bodies).
 motion_anchor_idx: 3
-local_ip: "192.168.54.111"
+local_ip: "192.168.54.119"
 
 simulation_dt: 0.002
 control_decimation: 10
@@ -65,16 +65,10 @@ head_kd: [8]
 default_head_angles: [0.0]
 
 interp_duration: 3.0
-# Default pose PD: hybrid = stiff legs (rec_leg_kp) + soft arms (mimic kps); sim stand after touchdown.
-default_pose_gain_mode: hybrid
 recovery_gain_ramp: true
 recovery_gain_ramp_start: 0.2
 recovery_gain_ramp_end: 1
 recovery_kp_scale: 1
-# Print obs/action debug for first N policy steps (see sim2sim_mujoco.py debug_print).
-debug_steps: 1000
-# Print sim2sim-style raw policy obs/action for first N policy steps.
-policy_log_steps: 10
 
 # Real-robot safety (sim2sim: --action_clip / --torque_clip). Set null to disable.
 action_clip: null

@@ -28,6 +28,7 @@
 
 from absl import app
 from absl import flags
+from inputs import UnpluggedError
 from inputs import get_gamepad
 import threading
 import time
@@ -73,6 +74,7 @@ class Gamepad:
         self.vx, self.vy, self.wz = 0., 0., 0.
         self.estop_flagged = False
         self.is_running = True
+        self.available = True
 
         self.read_thread = threading.Thread(target=self.read_loop)
         self.read_thread.start()
@@ -83,7 +85,13 @@ class Gamepad:
         event recording.
         """
         while self.is_running and not self.estop_flagged:
-            events = get_gamepad()
+            try:
+                events = get_gamepad()
+                self.available = True
+            except UnpluggedError:
+                self.available = False
+                time.sleep(0.5)
+                continue
             for event in events:
                 self.update_command(event)
 
