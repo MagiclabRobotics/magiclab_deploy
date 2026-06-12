@@ -1,44 +1,35 @@
-# onnx path
 policy_path: "policy/z1_12dof/policy_78_1211_14000.onnx"
 odom_path: "policy/z1_12dof/odom_78_1211_14000.onnx"
 
-# Total simulation time
 simulation_duration: 1.0
-# Simulation time step
 simulation_dt: 0.002
-# Controller update frequency (simulation_dt * control_decimation = 0.02; 50Hz)
 control_decimation: 5
 
 leg_mode: [3, 3, 3, 3, 3, 3,
           3, 3, 3, 3, 3, 3]
-# kps: [100.0, 100.0, 100.0, 150.0, 80.0, 80.0,
-#        100.0, 100.0, 100.0, 150.0, 80.0, 80.0]
-# kds: [4.0, 4.0, 4.0, 5.0, 4.0, 4.0,
-#        4.0, 4.0, 4.0, 5.0, 4.0, 4.0]
+rec_leg_kd: [4, 4, 4, 4, 3, 3,
+            4, 4, 4, 4, 3, 3]
+rec_leg_kp: [200, 200, 100, 200, 200, 100,
+             200, 200, 100, 200, 200, 100]
+default_angles: [-0.3, 0, 0, 0.65, -0.3, 0,
+                 -0.3, 0, 0, 0.65, -0.3, 0]
+
 kps: [100.0, 100.0, 100.0, 150.0, 60.0, 60.0,
-       100.0, 100.0, 100.0, 150.0, 60.0, 60.0]
-kds: [2.5, 2.5, 4.5, 5.5, 3.0, 3.0,
-       2.5, 2.5, 4.5, 5.5, 3.0, 3.0]
+      100.0, 100.0, 100.0, 150.0, 60.0, 60.0]
+kds: [2.5, 2.5, 4.5, 5.5, 4.0, 4.0,
+      2.5, 2.5, 4.5, 5.5, 4.0, 4.0]
+extra_kd: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+           0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
-rec_leg_kd: [8, 8, 8, 8, 8, 8,
-            8, 8, 8, 8, 8, 8]
-rec_leg_kp: [400, 400, 200, 400, 400, 400,
-            400, 400, 200, 400, 400, 400]
-# rec_leg_kd: [4, 4, 4, 4, 3, 3,
-#             4, 4, 4, 4, 3, 3]
-# rec_leg_kp: [200, 200, 100, 200, 200, 100,
-#             200, 200, 100, 200, 200, 100]
-default_angles: [-0.35, 0, 0, 0.7, -0.35, 0,
-                 -0.35, 0, 0, 0.7, -0.35, 0]
 
-upper_arm_mode: [3, 3, 3, 3, 3, 3, 3,
-                  3, 3, 3, 3, 3, 3, 3]
-upper_arm_kp: [120, 500, 500, 500, 500, 300, 300,
-                  120, 500, 500, 500, 500, 300, 300]
-upper_arm_kd: [6, 14, 10, 13, 11, 1, 1,
-                  6, 14, 10, 13, 11, 1, 1]
-default_arm_angles: [0.2, 0.15, 0.0, 1.0, 0.0, 0.0, 0.0, 
-                     0.2, -0.15, 0.0, 1.0, 0.0, 0.0, 0.0]
+upper_arm_mode: [3, 3, 3, 3, 3,
+                 3, 3, 3, 3, 3]
+upper_arm_kp: [120, 200, 200, 200, 60,
+               120, 200, 200, 200, 60]
+upper_arm_kd: [6, 10, 10, 13, 8,
+               6, 10, 10, 13, 8]
+default_arm_angles: [0.2, 0.15, 0.0, 1.0, 0.0,
+                     0.2, -0.15, 0.0, 1.0, 0.0]
 
 upper_waist_mode: [3]
 upper_waist_kp: [60]
@@ -60,8 +51,8 @@ cmd_scale: [1.0, 1.0, 1.0]
 controller_scale: [1.0, 0.2, 0.1]
 
 # cmd regulation (xy/yaw priority + velocity/acceleration limits)
-xy_yaw_vel_max : [0.5, 0.4, 0.4]
-xy_yaw_vel_min : [-0.3, -0.4, -0.4]
+xy_yaw_vel_max: [0.5, 0.4, 0.4]
+xy_yaw_vel_min: [-0.3, -0.4, -0.4]
 xy_yaw_acc_max: [10.0, 1.5, 10]
 xy_yaw_acc_min: [-10.0, -1.5, -10.0]
 xy_yaw_weight: [0.2, 0.2, 0.2]
@@ -75,5 +66,16 @@ his_obs: 6
 his_odom_obs: 6
 cycle_time: 1.2
 
-cmd_init: [0, 0, 0] 
+cmd_init: [0, 0, 0]
 observation_use_gait_phase: true
+
+# Duration in seconds for interpolating from the current pose to the default pose
+interp_duration: 3.0
+# Whether to smoothly ramp gains up during the default-pose / recovery transition
+recovery_gain_ramp: true
+# Initial gain multiplier used at the start of the ramp
+recovery_gain_ramp_start: 0.05
+# Final gain multiplier reached at the end of the ramp
+recovery_gain_ramp_end: 1.0
+# Extra global scale applied to the recovery/default-pose gains
+recovery_kp_scale: 1.0
