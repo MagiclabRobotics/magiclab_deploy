@@ -4,16 +4,6 @@ Real-robot deployment for `magicbot-z1-mimic` (BeyondMimic) on Z1.
 
 English | [中文](README_zh.md)
 
-## Contents
-
-- [Overview](#overview)
-- [Quick Start](#quick-start)
-- [Dependencies](#dependencies)
-- [Run](#run)
-- [Config](#config)
-- [Project Layout](#project-layout)
-- [Troubleshooting](#troubleshooting)
-
 ## Overview
 
 This project runs the exported `policy.onnx` on a real Z1 robot with the same 124-D observation layout as `scripts/sim2sim_mujoco.py`.
@@ -25,7 +15,7 @@ Control flow:
 ## Quick Start
 
 ```bash
-cd /home/eame/ws_small/deploy_mimic
+cd /home/sean/ws_small/deploy_mimic
 ./run_nx.sh
 ```
 
@@ -34,6 +24,23 @@ cd /home/eame/ws_small/deploy_mimic
 - Python 3.10
 - MagicBot Z1 SDK (`magicbot_z1_python`)
 - Optional gamepad for start/stop and estop
+
+## Environment Setup
+
+Create the Conda environment with `deploy_mimic.yaml`:
+
+```bash
+conda env create -f deploy_mimic.yaml
+conda activate deploy_mimic
+```
+
+If PyTorch is not already installed in the environment, install it separately. The exact command depends on your platform and CUDA version.
+
+A common example:
+
+```bash
+pip install torch torchvision torchaudio
+```
 
 ## Run
 
@@ -48,6 +55,14 @@ Recommended shell wrapper on NX:
 ```bash
 ./run_nx.sh
 ```
+
+`run_nx.sh` currently assumes:
+
+- Conda is installed at `$HOME/miniconda3`
+- The environment name is `deploy_mimic`
+- The SDK is located at `$HOME/ws_small/magicbot-z1_sdk-1.2.x/lib/aarch64`
+
+If your local paths differ, update the script first.
 
 ## Config
 
@@ -90,6 +105,46 @@ deploy_mimic/
 ├── gamepad_reader_btp.py
 ├── policy/policy.onnx
 └── motion/simple_dance.npz
+```
+
+## Input Control
+
+If stdin is an interactive TTY, the code prefers SSH keyboard control; otherwise it falls back to gamepad input.
+
+### SSH Keyboard Control
+
+When running in a foreground SSH terminal, the following keys are available:
+
+- `W/S`: forward / backward
+- `A/D`: left / right
+- `Q/E`: turn left / turn right
+- `Z`: zero the current velocity command
+- `J`: trigger startup, moving from zero torque into the default pose
+- `K`: enter active control
+- `X`: stop the active control loop
+- `Space`: estop
+
+If the terminal state becomes corrupted after an abnormal exit, run:
+
+```bash
+stty sane
+```
+
+### Gamepad Control
+
+Gamepad input logic lives in `gamepad_reader_btp.py`.
+
+Behavior:
+
+- Left stick: planar velocity
+- Right axis: yaw rate
+- `LB + RB`: estop
+- `A/B/X/Y` buttons are forwarded to the controller state machine
+
+You can test gamepad reading separately:
+
+```bash
+python gamepad_reader_btp.py
 ```
 
 ## Troubleshooting
