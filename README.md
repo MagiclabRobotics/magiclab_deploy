@@ -20,6 +20,26 @@ The main entrypoint is [deploy_real_z1.py](/home/sean/ws_small/magiclab_deploy/d
 - [run_nx.sh](/home/sean/ws_small/magiclab_deploy/run_nx.sh): helper script for running on Jetson / aarch64
 - [magiclab_deploy.yaml](/home/sean/ws_small/magiclab_deploy/magiclab_deploy.yaml): Conda environment file
 
+## Joint Index Order
+
+When tuning `kps`, `kds`, `extra_kd`, `default_angles`, and similar arrays, the array index is the actual joint order used by the controller.
+
+The controller sends and reads joints by group, with the following order:
+
+| Group | Array fields | Index range | Notes |
+| --- | --- | --- | --- |
+| Legs | `leg_mode`, `kps`, `kds`, `extra_kd`, `rec_leg_kp`, `rec_leg_kd`, `default_angles` | `0 ~ 11` | 12 leg joints; all leg-related parameters map one-to-one in this order. |
+| Arms | `upper_arm_mode`, `upper_arm_kp`, `upper_arm_kd`, `default_arm_angles` | `0 ~ 9` | 10 upper-body arm joints; use this order when looking up arm PD parameters. |
+| Waist | `upper_waist_mode`, `upper_waist_kp`, `upper_waist_kd`, `default_waist_angles` | `0` | 1 waist joint. |
+| Head | `upper_head_mode`, `upper_head_kp`, `upper_head_kd`, `default_head_angles` | `0 ~ 1` | 2 head joints. |
+
+For quick lookup, you can treat the config arrays as joint index tables. For example:
+
+- `default_angles[3]` is the default angle of the 4th leg joint
+- `kps[3]`, `kds[3]`, and `extra_kd[3]` refer to the same leg joint
+- `default_arm_angles[0]` is the default angle of the 1st arm joint
+- `default_head_angles[1]` is the default angle of the 2nd head joint
+
 ## Requirements
 
 You need:

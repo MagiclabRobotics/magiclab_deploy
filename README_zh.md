@@ -20,6 +20,26 @@
 - [run_nx.sh](/home/sean/ws_small/magiclab_deploy/run_nx.sh)：Jetson / aarch64 运行脚本
 - [magiclab_deploy.yaml](/home/sean/ws_small/magiclab_deploy/magiclab_deploy.yaml)：Conda 环境文件
 
+## 关节索引顺序
+
+调 `kps`、`kds`、`extra_kd`、`default_angles` 等参数时，数组下标就是控制器实际使用的关节顺序。
+
+控制器里关节是按分组发送和读取的，顺序如下：
+
+| 分组 | 数组字段 | 索引范围 | 说明 |
+| --- | --- | --- | --- |
+| 腿部 | `leg_mode`, `kps`, `kds`, `extra_kd`, `rec_leg_kp`, `rec_leg_kd`, `default_angles` | `0 ~ 11` | 12 个腿部关节，所有腿部相关参数都按这个顺序一一对应。 |
+| 上臂 | `upper_arm_mode`, `upper_arm_kp`, `upper_arm_kd`, `default_arm_angles` | `0 ~ 9` | 10 个上肢关节，调节手臂 PD 参数时按该顺序查找。 |
+| 腰部 | `upper_waist_mode`, `upper_waist_kp`, `upper_waist_kd`, `default_waist_angles` | `0` | 1 个腰部关节。 |
+| 头部 | `upper_head_mode`, `upper_head_kp`, `upper_head_kd`, `default_head_angles` | `0 ~ 1` | 2 个头部关节。 |
+
+如果你要快速对应某个参数位，可以直接把配置文件里的数组当成关节索引表使用。例如：
+
+- `default_angles[3]` 就是腿部第 4 个关节的默认角度
+- `kps[3]`、`kds[3]`、`extra_kd[3]` 对应同一个腿部关节
+- `default_arm_angles[0]` 是上臂第 1 个关节的默认角度
+- `default_head_angles[1]` 是头部第 2 个关节的默认角度
+
 ## 运行前要求
 
 你需要准备：
@@ -237,12 +257,3 @@ python deploy_real_z1.py --config z1_12dof.yaml
 - 机器人网络连接是否正常
 - [deploy_real_z1.py](/home/sean/ws_small/magiclab_deploy/deploy_real_z1.py:437) 中写死的本机 IP 是否正确
 - SDK 与机器人固件的控制接口是否匹配
-
-## 校验
-
-基础语法检查：
-
-```bash
-python -m py_compile deploy_real_z1.py config_z1.py gamepad_reader_btp.py
-```
-
