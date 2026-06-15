@@ -90,6 +90,36 @@ The config filename passed to `--config` is resolved relative to `configs/`. Exa
 python deploy_mimic_z1.py --config z1_mimic_23dof.yaml
 ```
 
+## Joint Index Order
+
+`kps` and `kds` follow the policy joint order. When tuning PD gains, first locate the policy index, then map it to the SDK joint group and group-local index.
+
+| Policy Index | Policy Joint Name | SDK Group / Local Index |
+| --- | --- | --- |
+| 0 | `left_hip_pitch_joint` | `leg / 0` |
+| 1 | `right_hip_pitch_joint` | `leg / 6` |
+| 2 | `waist_yaw_joint` | `waist / 0` |
+| 3 | `left_hip_roll_joint` | `leg / 1` |
+| 4 | `right_hip_roll_joint` | `leg / 7` |
+| 5 | `left_shoulder_pitch_joint` | `arm / 0` |
+| 6 | `right_shoulder_pitch_joint` | `arm / 5` |
+| 7 | `left_hip_yaw_joint` | `leg / 2` |
+| 8 | `right_hip_yaw_joint` | `leg / 8` |
+| 9 | `left_shoulder_roll_joint` | `arm / 1` |
+| 10 | `right_shoulder_roll_joint` | `arm / 6` |
+| 11 | `left_knee_joint` | `leg / 3` |
+| 12 | `right_knee_joint` | `leg / 9` |
+| 13 | `left_shoulder_yaw_joint` | `arm / 2` |
+| 14 | `right_shoulder_yaw_joint` | `arm / 7` |
+| 15 | `left_ankle_pitch_joint` | `leg / 4` |
+| 16 | `right_ankle_pitch_joint` | `leg / 10` |
+| 17 | `left_elbow_joint` | `arm / 3` |
+| 18 | `right_elbow_joint` | `arm / 8` |
+| 19 | `left_ankle_roll_joint` | `leg / 5` |
+| 20 | `right_ankle_roll_joint` | `leg / 11` |
+| 21 | `left_wrist_yaw_joint` | `arm / 4` |
+| 22 | `right_wrist_yaw_joint` | `arm / 9` |
+
 ## Project Layout
 
 ```text

@@ -90,6 +90,36 @@ NX 上推荐使用：
 python deploy_mimic_z1.py --config z1_mimic_23dof.yaml
 ```
 
+## 关节索引顺序
+
+`kps` 和 `kds` 都按照 policy joint order 排列。调 PD 参数时，先找到 policy 中的索引，再对照对应的 SDK 关节组和组内索引。
+
+| Policy 索引 | Policy 关节名 | SDK 组 / 组内索引 |
+| --- | --- | --- |
+| 0 | `left_hip_pitch_joint` | `leg / 0` |
+| 1 | `right_hip_pitch_joint` | `leg / 6` |
+| 2 | `waist_yaw_joint` | `waist / 0` |
+| 3 | `left_hip_roll_joint` | `leg / 1` |
+| 4 | `right_hip_roll_joint` | `leg / 7` |
+| 5 | `left_shoulder_pitch_joint` | `arm / 0` |
+| 6 | `right_shoulder_pitch_joint` | `arm / 5` |
+| 7 | `left_hip_yaw_joint` | `leg / 2` |
+| 8 | `right_hip_yaw_joint` | `leg / 8` |
+| 9 | `left_shoulder_roll_joint` | `arm / 1` |
+| 10 | `right_shoulder_roll_joint` | `arm / 6` |
+| 11 | `left_knee_joint` | `leg / 3` |
+| 12 | `right_knee_joint` | `leg / 9` |
+| 13 | `left_shoulder_yaw_joint` | `arm / 2` |
+| 14 | `right_shoulder_yaw_joint` | `arm / 7` |
+| 15 | `left_ankle_pitch_joint` | `leg / 4` |
+| 16 | `right_ankle_pitch_joint` | `leg / 10` |
+| 17 | `left_elbow_joint` | `arm / 3` |
+| 18 | `right_elbow_joint` | `arm / 8` |
+| 19 | `left_ankle_roll_joint` | `leg / 5` |
+| 20 | `right_ankle_roll_joint` | `leg / 11` |
+| 21 | `left_wrist_yaw_joint` | `arm / 4` |
+| 22 | `right_wrist_yaw_joint` | `arm / 9` |
+
 ## 项目结构
 
 ```text
@@ -115,10 +145,6 @@ deploy_mimic/
 
 在前台 SSH 终端运行时，可用按键如下：
 
-- `W/S`：前进 / 后退
-- `A/D`：左移 / 右移
-- `Q/E`：左转 / 右转
-- `Z`：将当前速度指令清零
 - `J`：触发启动，从零力矩进入默认姿态
 - `K`：进入主动控制
 - `X`：停止主动控制循环
