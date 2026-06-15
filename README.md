@@ -15,7 +15,6 @@ Control flow:
 ## Quick Start
 
 ```bash
-cd /home/sean/ws_small/deploy_mimic
 ./run_nx.sh
 ```
 
@@ -83,7 +82,7 @@ Recommended shell wrapper on NX:
 `run_nx.sh` currently assumes:
 
 - Conda is installed at `$HOME/miniconda3`
-- The environment name is `deploy_mimic`
+- The environment name is `z1_deploy`
 - The SDK is located at `$HOME/ws_small/magicbot-z1_sdk-1.2.x/lib/aarch64`
 
 If your local paths differ, update the script first.
