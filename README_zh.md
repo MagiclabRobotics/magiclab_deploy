@@ -42,6 +42,30 @@ conda activate deploy_mimic
 pip install torch torchvision torchaudio
 ```
 
+## SDK 环境变量
+
+启动控制器前，需要正确设置 SDK 动态库路径。
+
+对于 x86_64：
+
+```bash
+export PYTHONPATH=/path/to/magicbot-z1_sdk-1.2.x/lib/x86_64${PYTHONPATH:+:$PYTHONPATH}
+export LD_LIBRARY_PATH=/path/to/magicbot-z1_sdk-1.2.x/lib/x86_64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+```
+
+对于 Jetson / aarch64：
+
+```bash
+export PYTHONPATH=/path/to/magicbot-z1_sdk-1.2.x/lib/aarch64${PYTHONPATH:+:$PYTHONPATH}
+export LD_LIBRARY_PATH=/path/to/magicbot-z1_sdk-1.2.x/lib/aarch64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+```
+
+如果系统还需要指定 `libstdc++`，可能还要设置：
+
+```bash
+export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6${LD_PRELOAD:+:$LD_PRELOAD}
+```
+
 ## 运行
 
 主入口：
@@ -119,6 +143,25 @@ python deploy_mimic_z1.py --config z1_mimic_23dof.yaml
 | 20 | `right_ankle_roll_joint` | `leg / 11` |
 | 21 | `left_wrist_yaw_joint` | `arm / 4` |
 | 22 | `right_wrist_yaw_joint` | `arm / 9` |
+
+## 时序说明
+
+当前默认配置中：
+
+- `simulation_dt: 0.002`
+- `control_decimation: 10`
+
+这意味着：
+
+- 底层控制命令发布周期是 0.002 秒
+- 策略和里程计推理每 10 个控制周期执行一次，也就是 50 Hz
+
+## 安全说明
+
+- 程序会将机器人切换到低层控制模式。
+- 键盘 `Space` 或手柄 `LB + RB` 会触发急停行为。
+- 程序退出时会先进入 damping / 零力矩相关处理，再断开连接。
+- 在真实机器人上部署前，应先确认增益、默认姿态和速度限制参数是否合理。
 
 ## 项目结构
 

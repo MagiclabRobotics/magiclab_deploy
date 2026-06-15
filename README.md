@@ -42,6 +42,30 @@ A common example:
 pip install torch torchvision torchaudio
 ```
 
+## SDK Environment Variables
+
+Before starting the controller, make sure the SDK dynamic library paths are set correctly.
+
+For x86_64:
+
+```bash
+export PYTHONPATH=/path/to/magicbot-z1_sdk-1.2.x/lib/x86_64${PYTHONPATH:+:$PYTHONPATH}
+export LD_LIBRARY_PATH=/path/to/magicbot-z1_sdk-1.2.x/lib/x86_64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+```
+
+For Jetson / aarch64:
+
+```bash
+export PYTHONPATH=/path/to/magicbot-z1_sdk-1.2.x/lib/aarch64${PYTHONPATH:+:$PYTHONPATH}
+export LD_LIBRARY_PATH=/path/to/magicbot-z1_sdk-1.2.x/lib/aarch64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+```
+
+If your system also needs `libstdc++`, you may need:
+
+```bash
+export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6${LD_PRELOAD:+:$LD_PRELOAD}
+```
+
 ## Run
 
 Main entry:
@@ -119,6 +143,25 @@ python deploy_mimic_z1.py --config z1_mimic_23dof.yaml
 | 20 | `right_ankle_roll_joint` | `leg / 11` |
 | 21 | `left_wrist_yaw_joint` | `arm / 4` |
 | 22 | `right_wrist_yaw_joint` | `arm / 9` |
+
+## Timing
+
+In the current default configuration:
+
+- `simulation_dt: 0.002`
+- `control_decimation: 10`
+
+This means:
+
+- The low-level control command period is 0.002 seconds
+- Policy and odometry inference run once every 10 control cycles, or 50 Hz
+
+## Safety
+
+- The program switches the robot into low-level control mode.
+- Keyboard `Space` or gamepad `LB + RB` triggers an estop.
+- On exit, the program first enters damping / zero-torque handling before disconnecting.
+- Before deploying on a real robot, verify that the gains, default pose, and speed limits are reasonable.
 
 ## Project Layout
 
