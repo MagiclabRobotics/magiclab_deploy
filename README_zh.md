@@ -82,7 +82,7 @@ NX 上推荐使用：
 `run_nx.sh` 当前默认假设：
 
 - Conda 安装在 `$HOME/miniconda3`
-- 环境名是 `z1_deploy`
+- 环境名是 `deploy_mimic`
 - SDK 位于 `$HOME/ws_small/magicbot-z1_sdk-1.2.x/lib/aarch64`
 
 如果你的本机路径不同，需要先修改脚本。
