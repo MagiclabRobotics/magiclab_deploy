@@ -1,4 +1,4 @@
-name: z1_deploy
+name: deploy_walk
 channels:
   - pytorch
   - nvidia

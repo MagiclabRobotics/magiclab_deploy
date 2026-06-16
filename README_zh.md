@@ -26,12 +26,14 @@
 
 控制器里关节是按分组发送和读取的，顺序如下：
 
-| 分组 | 数组字段 | 索引范围 | 说明 |
-| --- | --- | --- | --- |
-| 腿部 | `leg_mode`, `kps`, `kds`, `extra_kd`, `rec_leg_kp`, `rec_leg_kd`, `default_angles` | `0 ~ 11` | 12 个腿部关节，所有腿部相关参数都按这个顺序一一对应。 |
-| 上臂 | `upper_arm_mode`, `upper_arm_kp`, `upper_arm_kd`, `default_arm_angles` | `0 ~ 9` | 10 个上肢关节，调节手臂 PD 参数时按该顺序查找。 |
-| 腰部 | `upper_waist_mode`, `upper_waist_kp`, `upper_waist_kd`, `default_waist_angles` | `0` | 1 个腰部关节。 |
-| 头部 | `upper_head_mode`, `upper_head_kp`, `upper_head_kd`, `default_head_angles` | `0 ~ 1` | 2 个头部关节。 |
+
+| 分组  | 数组字段                                                                               | 索引范围     | 说明                           |
+| --- | ---------------------------------------------------------------------------------- | -------- | ---------------------------- |
+| 腿部  | `leg_mode`, `kps`, `kds`, `extra_kd`, `rec_leg_kp`, `rec_leg_kd`, `default_angles` | `0 ~ 11` | 12 个腿部关节，所有腿部相关参数都按这个顺序一一对应。 |
+| 上臂  | `upper_arm_mode`, `upper_arm_kp`, `upper_arm_kd`, `default_arm_angles`             | `0 ~ 9`  | 10 个上肢关节，调节手臂 PD 参数时按该顺序查找。  |
+| 腰部  | `upper_waist_mode`, `upper_waist_kp`, `upper_waist_kd`, `default_waist_angles`     | `0`      | 1 个腰部关节。                     |
+| 头部  | `upper_head_mode`, `upper_head_kp`, `upper_head_kd`, `default_head_angles`         | `0 ~ 1`  | 2 个头部关节。                     |
+
 
 如果你要快速对应某个参数位，可以直接把配置文件里的数组当成关节索引表使用。例如：
 
@@ -62,7 +64,7 @@
 
 ```bash
 conda env create -f magiclab_deploy.yaml
-conda activate z1_deploy
+conda activate deploy_walk
 ```
 
 如果环境中还没有 PyTorch，需要单独安装。具体安装方式取决于你的平台和 CUDA 版本。
@@ -193,18 +195,18 @@ python gamepad_reader_btp.py
 下面这张表概括了主要参数分组及其作用：
 
 
-| 参数组    | 关键字段                                                                                                                             | 作用说明                                                                                                 |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| 模型路径   | `policy_path`, `odom_path`                                                                                                       | 分别指定步态策略 ONNX 模型和里程计 ONNX 模型的文件路径。任一文件缺失都会导致程序启动失败。                                                  |
-| 时间参数   | `simulation_dt`, `control_decimation`, `cycle_time`                                                                              | `simulation_dt` 是低层控制循环周期；`control_decimation` 决定两次策略 / 里程计推理之间间隔多少个低层周期；`cycle_time` 用于生成步态相位特征的周期。 |
-| 腿部增益   | `leg_mode`, `kps`, `kds`, `extra_kd`, `rec_leg_kp`, `rec_leg_kd`                                                                 | `kps`、`kds` 用于主动控制阶段；`extra_kd` 会作为额外阻尼项发送给腿部关节，用以进入ankle_torque控制分支；`rec_leg_kp`、`rec_leg_kd` 用于进入默认姿态和默认姿态保持阶段。         |
-| 默认姿态   | `default_angles`, `default_arm_angles`, `default_waist_angles`, `default_head_angles`                                            | 这些参数定义机器人启动插值、默认姿态保持以及动作基准位。腿部策略输出会叠加在 `default_angles` 之上。                                          |
-| 观测维度   | `num_actions`, `num_odom_output`, `num_obs`, `num_odom_obs`, `his_obs`, `his_odom_obs`                                           | 用于定义 ONNX 模型输入输出张量形状。`num_obs` 和 `num_odom_obs` 是单帧维度，`his_obs` 和 `his_odom_obs` 表示历史帧堆叠长度。          |
-| 缩放参数   | `lin_vel_scale`, `ang_vel_scale`, `rpy_scale`, `dof_pos_scale`, `dof_vel_scale`, `action_scale`, `cmd_scale`, `controller_scale` | 这些参数决定机器人原始状态、用户指令和策略输出在进入模型或转换为目标命令前如何缩放。设置不合理通常会导致跟踪差或动作不稳定。                                       |
-| 指令限制   | `xy_yaw_vel_max`, `xy_yaw_vel_min`, `xy_yaw_acc_max`, `xy_yaw_acc_min`, `xy_yaw_weight`, `xy_yaw_priority`                       | 用于在用户指令进入策略前做速度和加速度限制。`priority` 和 `weight` 决定当 x / y / yaw 多轴同时竞争限制额度时，各轴如何被压缩。                     |
-| 步态相位特征 | `observation_use_gait_phase`                                                                                                     | 控制是否在策略观测中加入 gait phase 的正弦 / 余弦特征。这个开关必须与策略模型输入格式保持一致。                                              |
-| 默认姿态过渡 | `interp_duration`, `recovery_gain_ramp`, `recovery_gain_ramp_start`, `recovery_gain_ramp_end`, `recovery_kp_scale`               | 控制机器人从当前姿态过渡到默认姿态的方式。`interp_duration` 决定过渡时长，后面的恢复增益参数决定过渡过程中关节增益如何逐步拉起。                            |
-| 初始指令   | `cmd_init`                                                                                                                       | 控制器启动或重置内部状态时使用的初始指令向量，格式为 `[vx, vy, yaw]`。                                                          |
+| 参数组    | 关键字段                                                                                                                             | 作用说明                                                                                                              |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 模型路径   | `policy_path`, `odom_path`                                                                                                       | 分别指定步态策略 ONNX 模型和里程计 ONNX 模型的文件路径。任一文件缺失都会导致程序启动失败。                                                               |
+| 时间参数   | `simulation_dt`, `control_decimation`, `cycle_time`                                                                              | `simulation_dt` 是低层控制循环周期；`control_decimation` 决定两次策略 / 里程计推理之间间隔多少个低层周期；`cycle_time` 用于生成步态相位特征的周期。              |
+| 腿部增益   | `leg_mode`, `kps`, `kds`, `extra_kd`, `rec_leg_kp`, `rec_leg_kd`                                                                 | `kps`、`kds` 用于主动控制阶段；`extra_kd` 会作为额外阻尼项发送给腿部关节，用以进入ankle_torque控制分支；`rec_leg_kp`、`rec_leg_kd` 用于进入默认姿态和默认姿态保持阶段。 |
+| 默认姿态   | `default_angles`, `default_arm_angles`, `default_waist_angles`, `default_head_angles`                                            | 这些参数定义机器人启动插值、默认姿态保持以及动作基准位。腿部策略输出会叠加在 `default_angles` 之上。                                                       |
+| 观测维度   | `num_actions`, `num_odom_output`, `num_obs`, `num_odom_obs`, `his_obs`, `his_odom_obs`                                           | 用于定义 ONNX 模型输入输出张量形状。`num_obs` 和 `num_odom_obs` 是单帧维度，`his_obs` 和 `his_odom_obs` 表示历史帧堆叠长度。                       |
+| 缩放参数   | `lin_vel_scale`, `ang_vel_scale`, `rpy_scale`, `dof_pos_scale`, `dof_vel_scale`, `action_scale`, `cmd_scale`, `controller_scale` | 这些参数决定机器人原始状态、用户指令和策略输出在进入模型或转换为目标命令前如何缩放。设置不合理通常会导致跟踪差或动作不稳定。                                                    |
+| 指令限制   | `xy_yaw_vel_max`, `xy_yaw_vel_min`, `xy_yaw_acc_max`, `xy_yaw_acc_min`, `xy_yaw_weight`, `xy_yaw_priority`                       | 用于在用户指令进入策略前做速度和加速度限制。`priority` 和 `weight` 决定当 x / y / yaw 多轴同时竞争限制额度时，各轴如何被压缩。                                  |
+| 步态相位特征 | `observation_use_gait_phase`                                                                                                     | 控制是否在策略观测中加入 gait phase 的正弦 / 余弦特征。这个开关必须与策略模型输入格式保持一致。                                                           |
+| 默认姿态过渡 | `interp_duration`, `recovery_gain_ramp`, `recovery_gain_ramp_start`, `recovery_gain_ramp_end`, `recovery_kp_scale`               | 控制机器人从当前姿态过渡到默认姿态的方式。`interp_duration` 决定过渡时长，后面的恢复增益参数决定过渡过程中关节增益如何逐步拉起。                                         |
+| 初始指令   | `cmd_init`                                                                                                                       | 控制器启动或重置内部状态时使用的初始指令向量，格式为 `[vx, vy, yaw]`。                                                                       |
 
 
 传给 `--config` 的文件名会相对于 `configs/` 目录解析，例如：
@@ -257,3 +259,4 @@ python deploy_real_z1.py --config z1_12dof.yaml
 - 机器人网络连接是否正常
 - [deploy_real_z1.py](/home/sean/ws_small/magiclab_deploy/deploy_real_z1.py:437) 中写死的本机 IP 是否正确
 - SDK 与机器人固件的控制接口是否匹配
+

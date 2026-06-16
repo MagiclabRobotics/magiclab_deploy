@@ -26,12 +26,14 @@ When tuning `kps`, `kds`, `extra_kd`, `default_angles`, and similar arrays, the 
 
 The controller sends and reads joints by group, with the following order:
 
-| Group | Array fields | Index range | Notes |
-| --- | --- | --- | --- |
-| Legs | `leg_mode`, `kps`, `kds`, `extra_kd`, `rec_leg_kp`, `rec_leg_kd`, `default_angles` | `0 ~ 11` | 12 leg joints; all leg-related parameters map one-to-one in this order. |
-| Arms | `upper_arm_mode`, `upper_arm_kp`, `upper_arm_kd`, `default_arm_angles` | `0 ~ 9` | 10 upper-body arm joints; use this order when looking up arm PD parameters. |
-| Waist | `upper_waist_mode`, `upper_waist_kp`, `upper_waist_kd`, `default_waist_angles` | `0` | 1 waist joint. |
-| Head | `upper_head_mode`, `upper_head_kp`, `upper_head_kd`, `default_head_angles` | `0 ~ 1` | 2 head joints. |
+
+| Group | Array fields                                                                       | Index range | Notes                                                                       |
+| ----- | ---------------------------------------------------------------------------------- | ----------- | --------------------------------------------------------------------------- |
+| Legs  | `leg_mode`, `kps`, `kds`, `extra_kd`, `rec_leg_kp`, `rec_leg_kd`, `default_angles` | `0 ~ 11`    | 12 leg joints; all leg-related parameters map one-to-one in this order.     |
+| Arms  | `upper_arm_mode`, `upper_arm_kp`, `upper_arm_kd`, `default_arm_angles`             | `0 ~ 9`     | 10 upper-body arm joints; use this order when looking up arm PD parameters. |
+| Waist | `upper_waist_mode`, `upper_waist_kp`, `upper_waist_kd`, `default_waist_angles`     | `0`         | 1 waist joint.                                                              |
+| Head  | `upper_head_mode`, `upper_head_kp`, `upper_head_kd`, `default_head_angles`         | `0 ~ 1`     | 2 head joints.                                                              |
+
 
 For quick lookup, you can treat the config arrays as joint index tables. For example:
 
@@ -62,7 +64,7 @@ Create the Conda environment from [magiclab_deploy.yaml](/home/sean/ws_small/mag
 
 ```bash
 conda env create -f magiclab_deploy.yaml
-conda activate z1_deploy
+conda activate deploy_walk
 ```
 
 Install PyTorch separately if it is not already available in the environment. The exact wheel depends on your platform and CUDA version.
@@ -192,18 +194,20 @@ The main config file is [configs/z1_12dof.yaml](/home/sean/ws_small/magiclab_dep
 
 Key parameter groups are summarized below:
 
-| Group | Fields | What they control |
-| --- | --- | --- |
-| Model paths | `policy_path`, `odom_path` | File paths for the locomotion policy ONNX model and the odometry ONNX model. The program fails at startup if either file is missing. |
-| Timing | `simulation_dt`, `control_decimation`, `cycle_time` | `simulation_dt` is the control-loop period. `control_decimation` determines how many low-level cycles occur between two policy / odometry inference steps. `cycle_time` controls the gait phase period used when gait-phase features are enabled. |
-| Leg gains | `leg_mode`, `kps`, `kds`, `extra_kd`, `rec_leg_kp`, `rec_leg_kd` | `kps` and `kds` are the gains used during active policy control. `extra_kd` is sent as an additional damping term for each leg joint to enter ankle_torque control mode. `rec_leg_kp` and `rec_leg_kd` are used when moving to and holding the default pose. |
-| Default pose | `default_angles`, `default_arm_angles`, `default_waist_angles`, `default_head_angles` | Reference joint targets used for startup interpolation, default-pose holding, and as the leg action baseline. Policy actions are added on top of `default_angles`. |
-| Observation dimensions | `num_actions`, `num_odom_output`, `num_obs`, `num_odom_obs`, `his_obs`, `his_odom_obs` | Define the tensor shapes expected by the ONNX models. `num_obs` and `num_odom_obs` are per-frame dimensions, while `his_obs` and `his_odom_obs` define how many frames are stacked into the history buffers. |
-| Scaling | `lin_vel_scale`, `ang_vel_scale`, `rpy_scale`, `dof_pos_scale`, `dof_vel_scale`, `action_scale`, `cmd_scale`, `controller_scale` | These values scale raw robot state, commands, and policy outputs before they are fed into the models or converted back into target commands. Wrong values here typically cause poor tracking or unstable behavior. |
-| Command limits | `xy_yaw_vel_max`, `xy_yaw_vel_min`, `xy_yaw_acc_max`, `xy_yaw_acc_min`, `xy_yaw_weight`, `xy_yaw_priority` | Apply velocity and acceleration limiting to user commands before they reach the policy. The priority and weight terms define how x / y / yaw commands are reduced when multiple axes compete for the limit budget. |
-| Gait-phase features | `observation_use_gait_phase` | Enables adding gait phase sine / cosine features to the policy observation. This must match the policy model input format. |
-| Default-pose transition | `interp_duration`, `recovery_gain_ramp`, `recovery_gain_ramp_start`, `recovery_gain_ramp_end`, `recovery_kp_scale` | Control how the robot moves from its current pose into the default pose. `interp_duration` sets the transition length, while the recovery-gain parameters shape how fast joint gains ramp up during that process. |
-| Initial command | `cmd_init` | The initial command vector `[vx, vy, yaw]` used when the controller starts or resets internal state. |
+
+| Group                   | Fields                                                                                                                           | What they control                                                                                                                                                                                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Model paths             | `policy_path`, `odom_path`                                                                                                       | File paths for the locomotion policy ONNX model and the odometry ONNX model. The program fails at startup if either file is missing.                                                                                                                         |
+| Timing                  | `simulation_dt`, `control_decimation`, `cycle_time`                                                                              | `simulation_dt` is the control-loop period. `control_decimation` determines how many low-level cycles occur between two policy / odometry inference steps. `cycle_time` controls the gait phase period used when gait-phase features are enabled.            |
+| Leg gains               | `leg_mode`, `kps`, `kds`, `extra_kd`, `rec_leg_kp`, `rec_leg_kd`                                                                 | `kps` and `kds` are the gains used during active policy control. `extra_kd` is sent as an additional damping term for each leg joint to enter ankle_torque control mode. `rec_leg_kp` and `rec_leg_kd` are used when moving to and holding the default pose. |
+| Default pose            | `default_angles`, `default_arm_angles`, `default_waist_angles`, `default_head_angles`                                            | Reference joint targets used for startup interpolation, default-pose holding, and as the leg action baseline. Policy actions are added on top of `default_angles`.                                                                                           |
+| Observation dimensions  | `num_actions`, `num_odom_output`, `num_obs`, `num_odom_obs`, `his_obs`, `his_odom_obs`                                           | Define the tensor shapes expected by the ONNX models. `num_obs` and `num_odom_obs` are per-frame dimensions, while `his_obs` and `his_odom_obs` define how many frames are stacked into the history buffers.                                                 |
+| Scaling                 | `lin_vel_scale`, `ang_vel_scale`, `rpy_scale`, `dof_pos_scale`, `dof_vel_scale`, `action_scale`, `cmd_scale`, `controller_scale` | These values scale raw robot state, commands, and policy outputs before they are fed into the models or converted back into target commands. Wrong values here typically cause poor tracking or unstable behavior.                                           |
+| Command limits          | `xy_yaw_vel_max`, `xy_yaw_vel_min`, `xy_yaw_acc_max`, `xy_yaw_acc_min`, `xy_yaw_weight`, `xy_yaw_priority`                       | Apply velocity and acceleration limiting to user commands before they reach the policy. The priority and weight terms define how x / y / yaw commands are reduced when multiple axes compete for the limit budget.                                           |
+| Gait-phase features     | `observation_use_gait_phase`                                                                                                     | Enables adding gait phase sine / cosine features to the policy observation. This must match the policy model input format.                                                                                                                                   |
+| Default-pose transition | `interp_duration`, `recovery_gain_ramp`, `recovery_gain_ramp_start`, `recovery_gain_ramp_end`, `recovery_kp_scale`               | Control how the robot moves from its current pose into the default pose. `interp_duration` sets the transition length, while the recovery-gain parameters shape how fast joint gains ramp up during that process.                                            |
+| Initial command         | `cmd_init`                                                                                                                       | The initial command vector `[vx, vy, yaw]` used when the controller starts or resets internal state.                                                                                                                                                         |
+
 
 The config filename passed to `--config` is resolved relative to the `configs/` directory. For example:
 
@@ -255,3 +259,4 @@ Check:
 - the robot network connection
 - the hardcoded local IP in [deploy_real_z1.py](/home/sean/ws_small/magiclab_deploy/deploy_real_z1.py:437)
 - whether the SDK and controller level setup match your robot firmware
+
